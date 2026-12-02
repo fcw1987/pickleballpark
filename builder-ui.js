@@ -69,6 +69,7 @@ const numberField = (label, action, value, min, max) => {
 
 function stackingControls(doc, prefix = 'stacking') {
   const details = el('details', 'builder-stacking');
+  if (doc?.mode === 'singles') { details.hidden = true; return details; }
   details.append(el('summary', '', 'Advanced stacking'));
   details.append(el('p', 'builder-selected-summary', prefix === 'stacking'
     ? 'Preferences for new Random Rallies. Existing starting positions, shots and pinned routes stay as authored.'
@@ -533,7 +534,7 @@ export function mountBuilderUI({ onDestroy = () => {}, onAction = () => {} } = {
       details.append(detailTabs);
       const targetGroup = el('section', 'builder-control-group builder-group-target'); targetGroup.dataset.detailGroup = 'target'; targetGroup.setAttribute('role', 'tabpanel'); targetGroup.setAttribute('aria-label', 'Target settings'); targetGroup.classList.toggle('is-active', detailGroup === 'target'); targetGroup.append(el('h3', '', 'Target'));
       const targetRow = el('div', 'builder-target-row'); targetRow.append(el('div', 'builder-target-readout', 'Drag the target ring to adjust')); targetGroup.append(targetRow);
-      const presets = el('div', 'builder-presets'); presets.append(el('span', 'builder-field-label', 'Quick target · green side')); [['wide', 3], ['middle', 10], ['centerline', 10]].forEach(([label, x]) => { const b = button(label, 'target-preset', 'builder-chip'); b.dataset.x = x; b.dataset.y = selected.target?.y || 20; b.dataset.direction = label; presets.appendChild(b); }); targetGroup.append(presets); details.appendChild(targetGroup);
+      const presets = el('div', 'builder-presets'); presets.append(el('span', 'builder-field-label', 'Quick target · green side')); [['wide', selected.target?.x > 10 ? 17 : 3], ['middle', selected.target?.x > 10 ? 13 : 7], ['centerline', 10]].forEach(([label, x]) => { const b = button(label, 'target-preset', 'builder-chip'); b.dataset.x = x; b.dataset.y = selected.target?.y ?? 20; b.dataset.direction = label; presets.appendChild(b); }); targetGroup.append(presets); details.appendChild(targetGroup);
       const flightGroup = el('section', 'builder-control-group builder-group-flight'); flightGroup.dataset.detailGroup = 'flight'; flightGroup.setAttribute('role', 'tabpanel'); flightGroup.setAttribute('aria-label', 'Flight settings'); flightGroup.classList.toggle('is-active', detailGroup === 'flight'); flightGroup.append(el('h3', '', 'Flight'), flight);
       const customFlight=doc.modelVersion===2&&selected.physics!==undefined;
       if(customFlight){const note=el('p','builder-selected-summary','This shot has a custom flight. Choosing Flight, Arc or Pace replaces it. Undo restores the original flight.');note.id='builder-flight-override-note';flight.querySelector('select').setAttribute('aria-describedby',note.id);flightGroup.append(note);}
@@ -652,7 +653,7 @@ export function mountBuilderUI({ onDestroy = () => {}, onAction = () => {} } = {
       const coaching=button('Athlete coaching','emerald-coaching','builder-button');
       coaching.setAttribute('aria-pressed',String(Boolean(current.emeraldCoaching)));optionsPanel.append(coaching);
       if(current.emeraldCoaching){
-        const player=select('Follow athlete','coachingPlayer',COURT_ATHLETES.map((athlete,i)=>['player'+(i+1),athlete.name]));
+        const player=select('Follow athlete','coachingPlayer',players.map(([id])=>[id,COURT_ATHLETES[Number(id.slice(6))-1].name]));
         player.querySelector('select').value=current.coachingPlayer;
         optionsPanel.append(player);
       }

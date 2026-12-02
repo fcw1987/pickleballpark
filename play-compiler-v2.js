@@ -5,7 +5,7 @@ import { inspectActorMovementV2 } from './play-actors-v2.js';
 import { createPlanningStateV2, trialRecipeV2, commitPlanningTrialV2 } from './play-planning-v2.js';
 export { model2ContactKind } from './play-planning-v2.js';
 
-const IDS=['player1','player2','player3','player4'];
+import { activePlayerIds } from './rally-state.js';
 const finding=(shotId,message,kind='rule',severity='error')=>Object.freeze({kind,severity,shotId,message});
 function constructPlay(document){
   const state=createPlanningStateV2(document);
@@ -21,7 +21,7 @@ function constructPlay(document){
 
 function compile(document,{preview=false}={}){
   const {play,findings,accepted}=constructPlay(document),timeline=compilePlayTimeline(play);
-  for(const id of IDS){
+  for(const id of activePlayerIds(document)){
     const movement=inspectActorMovementV2(timeline,id);
     if(!movement.valid)findings.push(finding(movement.stepId,`${id}: ${movement.reason}`,'feasibility'));
   }

@@ -1,5 +1,6 @@
 // Grounded model-2 tactical movement. This plans targets; the shared sampler
 // remains the authority for the path actually played and rendered.
+import { activePlayerIds } from './rally-state.js';
 import { sampleActorBoardPositionV2, sampleActorFeetV2 } from './play-actors-v2.js';
 export { GROUNDED_CONTACT_HEIGHT_FEET } from './play-actors-v2.js';
 import { teamForPlayer } from './rally-state.js';
@@ -266,14 +267,15 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
   contactTime = 0, index = 0, service = {}, stacking, intent = '', family = '', incomingFamily = '', quality = 'neutral', pace = 'medium',
   opening = 'serve', kind = 'groundstroke', contactStyle = 'forehand', feetState = {}, contactFeet, peakFeetPerSecond = 18, defaultFootState,
   pairedCoverage = false } = {}) {
+  const ids = Object.keys(players || {});
   defaultFootHalfWidthFeetV1(defaultFootState);
   const duration = durationSeconds ?? seconds;
   if (!['low', 'neutral', 'attackable', 'excellent', 'error'].includes(quality)) throw new TypeError('Movement needs a supported execution quality.');
   if (!['soft', 'medium', 'firm'].includes(pace)) throw new TypeError('Movement needs a supported pace.');
   if (!Number.isFinite(peakFeetPerSecond) || peakFeetPerSecond <= 0 || peakFeetPerSecond > 18) throw new RangeError('Generated peak speed must be in (0,18] ft/s.');
   if (!Number.isFinite(duration) || duration < 0 || !Number.isFinite(contactTime) || contactTime < 0 || contactTime > duration + EPS) throw new TypeError('Movement needs its actual bounded segment duration and contact time.');
-  if (!IDS.includes(hitter) || !Number.isInteger(index) || index < 0 || index > 98) throw new TypeError('Movement needs a represented hitter and contact index.');
-  for (const id of IDS) { point(positions?.[id], `positions.${id}`); if (!players?.[id]) throw new TypeError(`Missing player ${id}.`); }
+  if (!ids.includes(hitter) || !Number.isInteger(index) || index < 0 || index > 98) throw new TypeError('Movement needs a represented hitter and contact index.');
+  for (const id of ids) { point(positions?.[id], `positions.${id}`); if (!players?.[id]) throw new TypeError(`Missing player ${id}.`); }
   point(contact, 'contact'); point(target, 'target');
   const hittingTeam = teamForPlayer(hitter, players), servingTeam = service.servingTeam ?? teamForPlayer(service.server, players);
   const chosenFeet = contactFeet ?? contactFeetV1({ contact, target, team: hittingTeam,
@@ -284,7 +286,7 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
   const stance = footCenter(feet), established = feet.every(foot => outsideContactNVZ(foot, defaultFootState));
   if (kind === 'volley' && !established) return freeze({ ok: false, reason: 'A generated volley must establish both grounded feet outside the NVZ.' });
   if (distance(stance, contact) > 3 + EPS) return freeze({ ok: false, reason: 'The explicit contact stance exceeds paddle reach.' });
-  const origins = Object.fromEntries(IDS.map(id => [id, id === hitter ? stance : xy(positions[id])]));
+  const origins = Object.fromEntries(ids.map(id => [id, id === hitter ? stance : xy(positions[id])]));
   const goals = {}, durations = {}, destinations = {}, diagnostics = [];
   const softAdvance = ['drop', 'reset', 'dink'].includes(family) || !family
     && ['drop', 'third-shot-drop', 'reset', 'block', 'cross-court-dink', 'middle-dink', 'straight-dink', 'backhand-dink', 'dink'].includes(intent);
@@ -297,11 +299,11 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
   for (const team of ['green', 'orange']) {
     const stackingPlan = stackingTeamPlanV1({ stacking, players, team, service, opening, index });
     const pair = stackingPlan?.usePreferredLanes ? [...stackingPlan.lanes]
-      : IDS.filter(id => teamForPlayer(id, players) === team).sort((a, b) => positions[a].x - positions[b].x || a.localeCompare(b));
+      : ids.filter(id => teamForPlayer(id, players) === team).sort((a, b) => positions[a].x - positions[b].x || a.localeCompare(b));
     if (stackingPlan) diagnostics.push({ code: 'stacking-phase', team, phase: stackingPlan.phase, lanes: [...stackingPlan.lanes] });
     const shift = clamp((target.x - 10) * (team === hittingTeam ? .18 : .28), -2, 2);
     const lineY = team === 'green' ? 14.25 : 29.75;
-    const coverageWeight = pairedCoverage && openRally && softAdvance
+    const coverageWeight = pair.length === 2 && pairedCoverage && openRally && softAdvance
       ? Math.min(...pair.map(id => nearReadyLine(origins[id].y, lineY))) : 0;
     const readyLanes = coverageWeight ? doublesCoverageLanes(target.x) : null;
     const pairInTransition = pair.some(id => team === 'green' ? origins[id].y < 12.25 : origins[id].y > 31.75);
@@ -343,7 +345,7 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
       const canUnwindDeep = stackingPlan?.protectOpeningDepth && stackingPlan.usePreferredLanes;
       const hold = receiverWaiting || stackSetupHold || waiting && !canUnwindDeep;
       if (waiting) y = from.y;
-      let x = clamp((lane ? 15 : 5) + shift, 1, 19);
+      let x = clamp((pair.length === 1 ? 10 : lane ? 15 : 5) + shift, 1, 19);
       if (readyLanes) x += (readyLanes[lane] - x) * coverageWeight;
       goals[id] = hold ? xy(from) : { x, y };
       durations[id] = id === hitter ? Math.max(0, duration - Math.min(duration, contactTime + .12)) : duration;
@@ -364,16 +366,17 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
       const fraction = exiting[id] ? fractions[id] : progress;
       destinations[id] = { x: origins[id].x + (goals[id].x - origins[id].x) * fraction, y: origins[id].y + (goals[id].y - origins[id].y) * fraction };
     }
+    if (pair.length < 2) continue;
     const initialSeparation = distance(origins[pair[0]], origins[pair[1]]), finalSeparation = distance(destinations[pair[0]], destinations[pair[1]]);
     if (initialSeparation >= 2.5 && finalSeparation < 2.5) {
       for (const id of pair) destinations[id] = groundedExitOrHold(origins[id], goals[id], durations[id], peakFeetPerSecond, id === hitter ? feet : undefined, defaultFootState);
       diagnostics.push({ code: 'pair-spacing-recovery', team });
     }
   }
-  const predicted = () => ({ modelVersion: 2, ...(defaultFootState ? { defaultFootState } : {}), startTime: 0, endTime: duration, duration, originalDuration: duration, contactTime,
+  const predicted = () => ({ modelVersion: 2, ...(ids.length === 2 ? {mode:'singles'} : {}), ...(defaultFootState ? { defaultFootState } : {}), startTime: 0, endTime: duration, duration, originalDuration: duration, contactTime,
     previous: { positions: origins }, step: { id: 'planned-movement', positions: destinations },
     shotSemantics: { playerId: hitter, contact: { feet } }, model2Momentum: [] });
-  for (const pair of [['player1', 'player2'], ['player3', 'player4']]) {
+  for (const pair of [['player1', 'player2'], ['player3', 'player4']].filter(pair => pair.every(id => ids.includes(id)))) {
     const spacing = inspectGeneratedSpacingV1(predicted(), { pairs: [pair] });
     if (!spacing.valid) {
       for (const id of pair) destinations[id] = groundedExitOrHold(origins[id], goals[id], durations[id], peakFeetPerSecond, id === hitter ? feet : undefined, defaultFootState);
@@ -387,13 +390,13 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
     }
   }
   const nextFeetState = {};
-  for (const id of IDS) {
+  for (const id of ids) {
     const endFeet = stanceFeet(destinations[id], defaultFootState);
     nextFeetState[id] = { feet: endFeet, grounded: true, feetEstablishedOutsideNVZ: endFeet.every(outsideNVZ) };
     if (feetState[id]?.feetEstablishedOutsideNVZ === false && nextFeetState[id].feetEstablishedOutsideNVZ) diagnostics.push({ code: 'planned-grounded-reset', actor: id });
   }
   return freeze({ ok: true, movement: command(destinations[hitter]),
-    playerMovement: Object.fromEntries(IDS.filter(id => id !== hitter).map(id => [id, command(destinations[id])])),
+    playerMovement: Object.fromEntries(ids.filter(id => id !== hitter).map(id => [id, command(destinations[id])])),
     contactEvidence: { feet: feet.map(xy), feetEstablishedOutsideNVZ: established },
     positions: destinations, feetState: nextFeetState,
     diagnostics: { version: MOVEMENT_VERSION, peakFeetPerSecond, provisional: true,
@@ -407,22 +410,23 @@ export function planMovementV1({ positions, players, hitter, contact, target, du
  * Goals stay request-local; only these achievable destinations enter source. */
 export function replanMovementV1({ plan, segment, players, durationSeconds, arrival,
   peakFeetPerSecond = 18 } = {}) {
+  const ids = Object.keys(players || {});
   if (!Number.isFinite(durationSeconds) || durationSeconds < segment.contactTime
     || !Number.isFinite(peakFeetPerSecond) || peakFeetPerSecond <= 0 || peakFeetPerSecond > 18) {
     throw new TypeError('Pending movement needs actual duration and a peak speed in (0,18].');
   }
   const hitter = segment.shotSemantics.playerId, feet = segment.shotSemantics.contact.feet, defaultFootState = segment.defaultFootState;
-  const origins = Object.fromEntries(IDS.map(id => [id, id === hitter ? footCenter(feet) : point(segment.previous.positions[id], id)]));
-  const goals = Object.fromEntries(IDS.map(id => [id, point(plan.diagnostics.goals[id], `goal.${id}`)]));
-  if (arrival && (!IDS.includes(arrival.id) || !arrival.stance)) throw new TypeError('An arrival needs a represented hitter and exact stance.');
+  const origins = Object.fromEntries(ids.map(id => [id, id === hitter ? footCenter(feet) : point(segment.previous.positions[id], id)]));
+  const goals = Object.fromEntries(ids.map(id => [id, point(plan.diagnostics.goals[id], `goal.${id}`)]));
+  if (arrival && (!ids.includes(arrival.id) || !arrival.stance)) throw new TypeError('An arrival needs a represented hitter and exact stance.');
   // A contact beyond the sideline can be farther out than the nominal landing.
   // For a soft kitchen exchange, the far partner closes the exposed middle as
   // the actual receiver gets pulled wide. This is a continuous tactical guide,
   // not a rule or universal T destination: central poaches, deep defense and
   // fast attacks keep their original goals. Explicit arrival feet never move.
-  if (arrival?.contact && plan.diagnostics.kitchenSupport?.enabled) {
+  if (ids.length === 4 && arrival?.contact && plan.diagnostics.kitchenSupport?.enabled) {
     const team = teamForPlayer(arrival.id, players), lineY = team === 'green' ? 14.25 : 29.75;
-    const partner = IDS.find(id => id !== arrival.id && teamForPlayer(id, players) === team);
+    const partner = ids.find(id => id !== arrival.id && teamForPlayer(id, players) === team);
     const at = point(arrival.stance, 'arrival stance'), contact = point(arrival.contact, 'arrival contact');
     const height = arrival.contact.heightFeet, side = Math.sign(contact.x - 10);
     const wide = clamp((Math.abs(contact.x - 10) - 8) / 3, 0, 1);
@@ -451,7 +455,7 @@ export function replanMovementV1({ plan, segment, players, durationSeconds, arri
   }
   const destinations = {}, duration = durationSeconds;
   for (const team of ['green', 'orange']) {
-    const pair = IDS.filter(id => teamForPlayer(id, players) === team);
+    const pair = ids.filter(id => teamForPlayer(id, players) === team);
     let progress = 1;
     const fractions = {}, exiting = {};
     for (const id of pair) {
@@ -469,9 +473,9 @@ export function replanMovementV1({ plan, segment, players, durationSeconds, arri
           y: origins[id].y + (goals[id].y - origins[id].y) * fraction };
     }
   }
-  const predicted = () => ({ ...segment, endTime: segment.startTime + duration, duration, originalDuration: duration,
+  const predicted = () => ({ ...segment, ...(ids.length === 2 ? {mode:'singles'} : {}), endTime: segment.startTime + duration, duration, originalDuration: duration,
     step: { ...segment.step, positions: destinations } });
-  for (const pair of [['player1', 'player2'], ['player3', 'player4']]) {
+  for (const pair of [['player1', 'player2'], ['player3', 'player4']].filter(pair => pair.every(id => ids.includes(id)))) {
     if (!inspectGeneratedSpacingV1(predicted(), { pairs: [pair] }).valid) {
       for (const id of pair) if (id !== arrival?.id) {
         const seconds = id === hitter ? Math.max(0, duration - segment.contactTime - .12) : duration;
@@ -488,14 +492,14 @@ export function replanMovementV1({ plan, segment, players, durationSeconds, arri
   });
   if (!movement.valid) return freeze({ ok: false, reason: 'The actual pending arrival exceeds the generated route bound.' });
   return freeze({ ok: true, movement: command(destinations[hitter]),
-    playerMovement: Object.fromEntries(IDS.filter(id => id !== hitter).map(id => [id, command(destinations[id])])),
+    playerMovement: Object.fromEntries(ids.filter(id => id !== hitter).map(id => [id, command(destinations[id])])),
     positions: destinations });
 }
 
 /** Read actual sampled grounded feet; do not install a provisional endpoint's
  * reset status before its pending leg has been resolved. */
 export function sampleFeetStateV1(segment, localTime) {
-  return freeze(Object.fromEntries(IDS.map(id => {
+  return freeze(Object.fromEntries(activePlayerIds(segment).map(id => {
     const feet = sampleActorFeetV2(segment, id, localTime).map(xy);
     return [id, { feet, grounded: true, feetEstablishedOutsideNVZ: feet.every(outsideNVZ) }];
   })));
@@ -542,6 +546,7 @@ export function inspectGeneratedSpacingV1(timelineOrSegment, { minimumFeet = 2.5
     const duration = Math.min(segment.duration, timeline.duration - segment.startTime);
     if (!(duration > 0)) continue;
     for (const pair of pairs) {
+      if (segment.mode === 'singles') continue;
       const times = phaseCuts(segment, pair, duration);
       const relative = t => {
         const left = sampleActorBoardPositionV2(segment, pair[0], t), right = sampleActorBoardPositionV2(segment, pair[1], t);
@@ -643,7 +648,7 @@ export function inspectGeneratedMovementV1(timelineOrSegment, { maxPeakFeetPerSe
     const duration = Math.min(segment.duration, timeline.duration - segment.startTime);
     if (!(duration > 0)) continue;
     const original = segment.originalDuration ?? segment.duration, contact = segment.contactTime, release = Math.min(original, contact + .12);
-    for (const actor of IDS) {
+    for (const actor of activePlayerIds(segment)) {
       const cuts = !dynamics ? [0, duration, original, original / 2, contact, contact / 2, release, release + (original - release) / 2]
         : segment.shotSemantics?.playerId === actor
           ? [0, duration, original, contact, contact / 2, release, release + Math.max(.001, original - release) / 2]

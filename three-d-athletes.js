@@ -1,6 +1,7 @@
 // Original court-scale, soft sculpted athletes. Local +Z is forward; the player root
 // is always the authored ground position. Every animated part has real depth.
 import * as THREE from './vendor/three.module.min.js';
+import { UNDERHAND_SERVE } from './human-athlete-profile.js';
 import { POSE_LIBRARY, sampleStrokePose } from './three-d-animation.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -337,7 +338,7 @@ function paddleKey(phase,family,side,target,back) {
         if(family==='overhead')return v(sign*.34,1.80,-.12);
         if(family==='lob')return v(sign*.40,Math.max(.45,target.y-.18),.08);
         if(soft)return v(sign*.36,Math.max(.48,target.y-.06),.12);
-        if(family==='serve')return v(sign*.43,.64,-.12);
+        if(family==='serve')return v(sign*.43,UNDERHAND_SERVE.prepareHeightMetres,-.12);
         return v(sign*(back?.39:.51),Math.max(.72,Math.min(1.08,target.y+.14)),back?.04:-.13);
     }
     if(phase==='contact')return target.clone();
@@ -345,7 +346,7 @@ function paddleKey(phase,family,side,target,back) {
     if(family==='overhead')return v(-sign*.35,1.02,.47);
     if(family==='lob')return v(sign*.17,1.70,.48);
     if(soft)return target.clone().add(v(-sign*.10,.25,.18));
-    return v(-sign*.40,family==='serve'?1.29:1.43,.42);
+    return v(-sign*.40,family==='serve'?UNDERHAND_SERVE.followHeightMetres:1.43,.42);
 }
 // Cubic Hermite interpolation uses one shared velocity at contact. The paddle
 // accelerates through the ball rather than easing to a stop at every phase key.

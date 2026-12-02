@@ -4,7 +4,7 @@ import { GENERATED_ROUTE_CERTIFICATE_VERSION, validGeneratedRouteCertificateShap
   certifyGeneratedRouteExclusionV1, matchesGeneratedRouteCertificateV1 } from './generated-route-certificate-v1.js';
 import { GENERATED_ROUTE_CERTIFICATE_VERSION_V2, validGeneratedRouteCertificateShapeV2,
   certifyGeneratedRouteExclusionV2, matchesGeneratedRouteCertificateV2 } from './generated-route-certificate-v2.js';
-import { GENERATED_ROUTE_CERTIFICATE_VERSION_V3, validGeneratedRouteCertificateShapeV3,
+import { GENERATED_SINGLES_ROUTE_CERTIFICATE_V3, GENERATED_ROUTE_CERTIFICATE_VERSION_V3, validGeneratedRouteCertificateShapeV3,
   certifyGeneratedRouteExclusionV3, matchesGeneratedRouteCertificateV3 } from './generated-route-certificate-v3.js';
 const versionOf = value => {
   if (!value || typeof value !== 'object') return null;
@@ -15,9 +15,11 @@ export function validGeneratedRouteCertificateShape(value) {
   const version = versionOf(value);
   return version === GENERATED_ROUTE_CERTIFICATE_VERSION ? validGeneratedRouteCertificateShapeV1(value)
     : version === GENERATED_ROUTE_CERTIFICATE_VERSION_V2 ? validGeneratedRouteCertificateShapeV2(value)
-      : version === GENERATED_ROUTE_CERTIFICATE_VERSION_V3 ? validGeneratedRouteCertificateShapeV3(value) : false;
+      : [GENERATED_ROUTE_CERTIFICATE_VERSION_V3,GENERATED_SINGLES_ROUTE_CERTIFICATE_V3].includes(version) ? validGeneratedRouteCertificateShapeV3(value) : false;
 }
 export function certifyGeneratedRouteExclusion(play, segment, solved, { version } = {}) {
+  if (play?.mode === 'singles') return version === undefined || version === GENERATED_SINGLES_ROUTE_CERTIFICATE_V3
+    ? certifyGeneratedRouteExclusionV3(play,segment,solved) : null;
   if (version === GENERATED_ROUTE_CERTIFICATE_VERSION) return certifyGeneratedRouteExclusionV1(play, segment, solved);
   if (version === GENERATED_ROUTE_CERTIFICATE_VERSION_V2) return certifyGeneratedRouteExclusionV2(play, segment, solved);
   if (version === GENERATED_ROUTE_CERTIFICATE_VERSION_V3) return certifyGeneratedRouteExclusionV3(play, segment, solved);

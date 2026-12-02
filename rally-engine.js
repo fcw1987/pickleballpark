@@ -7,7 +7,7 @@ import { createGenerationPlanningSessionV2, observeGenerationPlanningSessionV2, 
 import { interceptFlightV2, localNetHeightFeet, sampleFlightVelocityV2, flightReachCriticalTimesV2, PHYSICS_V2 } from './play-physics-v2.js';
 import { planRallyFlightV1, FLIGHT_PLANNER_VERSION } from './rally-flight-planner.js';
 import { lobVolleyInFront, plantedLobOverhead, PLANTED_OVERHEAD_FEET } from './play-actors-v2.js';
-import { eligibleHitters, contactRequiresBounce, resolveServiceContext, teamForPlayer } from './rally-state.js';
+import { activePlayerIds, activePlayers, eligibleHitters, contactRequiresBounce, resolveServiceContext, teamForPlayer } from './rally-state.js';
 import { REACH_MODEL } from './rally-tactics.js';
 import { createSituationV1, rankContactPairsV1, rankContactCandidatesV2, listIntentCandidatesV1, chooseIntentV1 } from './rally-policy.js';
 import { resolveStyle } from './rally-styles.js';
@@ -89,7 +89,7 @@ function generatedEvidenceV1(value, immutable = new WeakMap()) {
 }
 
 function headerFor(input, attemptIndex, attemptSeed) {
-    return { schemaVersion: 1, modelVersion: 2, physicsVersion: 'play-physics-v2', defaultFootState: clone(GENERATED_DEFAULT_FOOT_STATE_V1),
+    return { schemaVersion: 1, modelVersion: 2, ...(input.mode ? {mode:input.mode} : {}), physicsVersion: 'play-physics-v2', defaultFootState: clone(GENERATED_DEFAULT_FOOT_STATE_V1),
         id: `rally-engine-${identity(input)}-${attemptSeed}`, title: `Generated rally · seed ${input.seed}`,
         players: Object.fromEntries(IDS.map(id => [id, { team: input.players[id].team, handedness: input.players[id].handedness }])),
         initialLayout: clone(input.layout), service: clone(input.service), shots: [], annotations: [],
@@ -121,7 +121,7 @@ function repairPendingMovement(input, state, pair, durationSeconds = planningVie
     // submitted repair before retaining it. Keep other fields read-only here.
     const recipe = { ...planningView(state).pendingRecipe };
     const movement = replanMovementV1({ plan: pendingMovementPlans.get(state), segment: planningView(state).pendingSegment,
-        players: input.players, durationSeconds, ...(pair ? { arrival: { id: pair.id, stance: pair.feet.stance, contact: pair.contact } } : {}), peakFeetPerSecond: 17.95 });
+        players: activePlayers(input), durationSeconds, ...(pair ? { arrival: { id: pair.id, stance: pair.feet.stance, contact: pair.contact } } : {}), peakFeetPerSecond: 17.95 });
     if (!movement.ok) return null;
     recipe.movement = generatedV1(movement.movement);
     recipe.playerMovement = generatedV1(movement.playerMovement);
@@ -195,11 +195,11 @@ async function* contactPairs(input, state, index, checkpoint, diagnostics, refin
     }
     const incoming = planningView(state).solved.at(-1), previous = planningView(state).pendingRecipe;
     if (incoming.obstruction) return;
-    const service = resolveServiceContext(planningView(state).play), eligible = eligibleHitters({ players: input.players, service, contactIndex: index, previousHitter: previous.hitter });
+    const service = resolveServiceContext(planningView(state).play), eligible = eligibleHitters({ players: activePlayers(input), service, contactIndex: index, previousHitter: previous.hitter });
     const origins = planningView(state).pendingSegment.previous.positions, endpoints = planningView(state).steps.at(-1).positions, pairs = [];
     const recoverLob=Boolean(input.options.lobRecovery) && previous.family==='lob';
     // Older seeds must reproduce their original Emerald-only envelope.
-    const usesPlantedRig=id=>input.options.lobRecovery===LOB_RECOVERY_VERSION || id==='player1';
+    const usesPlantedRig=id=>['planted-v2',LOB_RECOVERY_VERSION].includes(input.options.lobRecovery) || id==='player1';
     for (const id of eligible) {
         const team = input.players[id].team;
         const post = incoming.stages.find(stage => stage.phase === 'post-bounce');
@@ -306,7 +306,7 @@ async function* contactPairs(input, state, index, checkpoint, diagnostics, refin
     if (input.options.signatureShots && !refinementPass) {
         await checkpoint({ shots: index, workDelta: 1 });
         const signatures = probeSignatureCandidatesV1({ incomingFlight: incoming, pendingSegment: planningView(state).pendingSegment,
-            pendingRecipe: previous, players: input.players, positions: origins,
+            pendingRecipe: previous, players: activePlayers(input), positions: origins,
             footState: sampleFeetStateV1(planningView(state).pendingSegment, 0), service, contactIndex: index, eligibleIds: eligible });
         await checkpoint({ shots: index, workDelta: signatures.work.contactTrials + signatures.work.launchTrials + signatures.work.routeTrials + (signatures.work.targetTrials ?? 0) });
         for (const candidate of signatures.candidates) pairs.push({ id: candidate.playerId, kind: candidate.kind,
@@ -318,7 +318,7 @@ async function* contactPairs(input, state, index, checkpoint, diagnostics, refin
     // Proposal order is an optimistic search bound, never a physical audit.
     // At a fixed incoming point/time actors are tried in reach/lane/hand order.
     // Only audited opportunities can be returned.
-    const cheap = rankContactPairsV1({ pairs, eligible, positions: origins, players: input.players });
+    const cheap = rankContactPairsV1({ pairs, eligible, positions: origins, players: activePlayers(input) });
     const reachable = new Set(cheap.filter(row => row.reach.reachable).map(row => row.pairIndex));
     const groups = new Map(), replyCache = new Map(), stanceCache = new Map(), opportunityAliases = new Map();
     for (const [sourceIndex, pair] of pairs.entries()) {
@@ -353,7 +353,7 @@ async function* contactPairs(input, state, index, checkpoint, diagnostics, refin
                 origin: origins[pair.id], team, feasibleReplyIds: pair.replySupport.ids,
                 attackingReplyAvailable: pair.replySupport.attacking, availableSeconds: numberV1(pair.time) })
         })).sort(compareContactOpportunityPreferencesV1);
-        if(recoverLob && pair.id==='player1'){
+        if(recoverLob && (input.options.lobRecovery===LOB_RECOVERY_VERSION || pair.id==='player1')){
             const direction=team==='green'?1:-1;
             pair.stanceOptions=pair.stanceOptions.filter(({feet})=>
                 (pair.contact.y-feet.stance.y)*direction>.1 && distance(pair.contact,feet.stance)<1.55);
@@ -373,7 +373,7 @@ async function* contactPairs(input, state, index, checkpoint, diagnostics, refin
     let cursor = 0, emitted = 0, facts = [];
     const emergency = [];
     while (cursor < proposals.length || facts.length) {
-        const accepted = rankContactOpportunitiesV1({ players: input.players, positions: origins, eligible, candidates: facts });
+        const accepted = rankContactOpportunitiesV1({ players: activePlayers(input), positions: origins, eligible, candidates: facts });
         const next = proposals[cursor];
         // A group's best proposal is an upper bound: route rejection can only
         // remove actors, not improve this bound. Stop when no remaining group
@@ -411,7 +411,7 @@ async function* contactPairs(input, state, index, checkpoint, diagnostics, refin
         if (!next) break;
         cursor++;
         const opportunity = pairs[next.proposals[0].sourceIndex];
-        const actorOrder = rankContactCandidatesV2({ players: input.players, positions: origins,
+        const actorOrder = rankContactCandidatesV2({ players: activePlayers(input), positions: origins,
             eligible: next.proposals.map(item => pairs[item.sourceIndex].id), contact: opportunity.contact,
             availableSeconds: numberV1(opportunity.time) });
         for (const actor of actorOrder) {
@@ -505,7 +505,7 @@ function situationFor(input, state, index, pair, decisions) {
     const incoming = previous ? { family: previous.family, intent: previous.intent, pace: previous.pace, hitter: previous.hitter, contactKind: pair.kind } : {};
     const feet = Object.fromEntries(IDS.map(id => [id, pair.footState[id]?.feet ?? []]));
     feet[pair.id] = pair.feet.feet;
-    const snapshot = createSituationV1({ players: input.players, positions: pair.positions, feet, footState: pair.footState,
+    const snapshot = createSituationV1({ players: activePlayers(input), positions: pair.positions, feet, footState: pair.footState,
         hitter: pair.id, contact: { ...pair.contact, kind: pair.kind }, contactIndex: index, service: input.service, incoming,
         priorDecisions: decisions, affordances: { drive: canDrive,
             attack: support.attacking,
@@ -524,10 +524,10 @@ function situationFor(input, state, index, pair, decisions) {
 }
 
 function addMovement(input, state, index, pair, recipe, flight) {
-    if (index === 0 && !input.stacking) return { recipe: { ...recipe, movement: hold(), playerMovement: Object.fromEntries(IDS.filter(id => id !== recipe.hitter).map(id => [id, hold()])) },
+    if (index === 0 && !input.stacking) return { recipe: { ...recipe, movement: hold(), playerMovement: Object.fromEntries(activePlayerIds(input).filter(id => id !== recipe.hitter).map(id => [id, hold()])) },
         plan: { diagnostics: { goals: Object.fromEntries(IDS.map(id => [id, xy(input.layout[id])])) } } };
     const contactTime = index === 0 ? STROKE_PROFILES.serve.duration * STROKE_PROFILES.serve.contactRatio : 0;
-    const movement = planMovementV1({ positions: pair.positions, players: input.players, hitter: pair.id, contact: pair.contact, target: recipe.target,
+    const movement = planMovementV1({ positions: pair.positions, players: activePlayers(input), hitter: pair.id, contact: pair.contact, target: recipe.target,
         durationSeconds: contactTime + flight.firstLandingTime, contactTime, index, service: input.service, stacking: input.stacking, intent: recipe.intent, family: recipe.family,
         incomingFamily: planningView(state).pendingRecipe?.family, pairedCoverage: Boolean(input.options.pairPositioning),
         kind: pair.kind, feetState: pair.footState, contactFeet: pair.feet,
@@ -537,7 +537,7 @@ function addMovement(input, state, index, pair, recipe, flight) {
 }
 
 function friendlyActors(input, hitter) {
-    return IDS.filter(id => input.players[id].team === input.players[hitter].team);
+    return activePlayerIds(input).filter(id => input.players[id].team === input.players[hitter].team);
 }
 
 // The selected instructional trainer must be able to place the paddle at the
@@ -608,7 +608,7 @@ function candidateFlight(input, pair, candidate, situation, draws, materializati
             guidance: { version: planner.plannerVersion, ...planner.evidence, diagnostics: planner.diagnostics },
             solutions: planner.solutions, planner } };
     }
-    const target = resolveTargetV1({ candidate, situation, players: input.players, draws });
+    const target = resolveTargetV1({ candidate, situation, players: activePlayers(input), draws });
     return { target, parameters: resolveFlightParametersV1({ candidate, contact: pair.contact, target,
         team: input.players[pair.id].team, style: input.players[pair.id].style, materialization }) };
 }
@@ -647,7 +647,7 @@ function finishAttempt(input, state, document, decisions, diagnostics, censored,
         // solution. It adds no paddle event or synthetic opponent contact.
         last.resolution.defensiveDecision = { version: 'rally-defence-v1', action: 'let-go', addsContact: false,
             incomingShotId: last.shotId,
-            eligibleActors: eligibleHitters({ players: input.players, service: input.service,
+            eligibleActors: eligibleHitters({ players: activePlayers(input), service: input.service,
                 contactIndex: shotIndex + 1, previousHitter: document.shots[shotIndex].hitter }),
             information: { availableAtSeconds: last.situation.contactTimeSeconds,
                 predictedLanding: generatedV1(flight.landing), firstLandingAfterContactSeconds: numberV1(flight.firstLandingTime) },
@@ -687,7 +687,13 @@ export async function runNaturalAttemptV1(input, { attemptIndex, attemptSeed, ra
                 excluded: ordinaryCandidates.excluded,
             } : ordinaryCandidates;
             const feasible = [], excluded = [...sourceCandidates.excluded];
-            for (const candidate of sourceCandidates.candidates) {
+            for (const proposal of sourceCandidates.candidates) {
+                // The same attacking intent can be taken after a bounce. Its
+                // realized stroke is a ground drive. Older recipes retain
+                // their original family, trajectory selection and seed trace.
+                const groundedAttack = input.options.lobRecovery===LOB_RECOVERY_VERSION && pair.kind!=='volley'
+                    && proposal.family==='volley' && ['speed-up','counter','put-away'].includes(proposal.id);
+                const candidate=groundedAttack ? {...proposal,family:'drive'} : proposal;
                 if (!candidate.addsContact) continue;
                 await checkpoint({ shots: index, workDelta: 1 });
                 try {
@@ -787,6 +793,7 @@ export async function runNaturalAttemptV1(input, { attemptIndex, attemptSeed, ra
                             ...(index === 0 ? { receiver: input.service.receiver } : {}),
                             narration: narrateShotV1({ intent: chosen.intent, situation, draw: narrationDraw }),
                             generation: { seed: attemptSeed, generatorVersion: RALLY_ENGINE_VERSION }, authoring: automaticOwnership(owned) };
+                        if (input.options.lobRecovery === LOB_RECOVERY_VERSION) recipe.contactEvidence.footprintModel='generated-grounded-sole-v1';
                         const movement = addMovement(input, state, index, pair, recipe, flight);
                         recipe = movement.recipe;
                         if (pair.signature?.intent === chosen.intent) {

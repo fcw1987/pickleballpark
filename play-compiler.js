@@ -1,4 +1,5 @@
 // Compile authored intent into the existing production Play and event timeline.
+import { activePlayerIds, activePlayers } from './rally-state.js';
 import { compilePlayTimeline, FEET_TO_METERS } from './three-d-core.js';
 import { isInServiceBox, serviceBoxForServer, isInNonVolleyZone } from './court-geometry.js';
 import { validateRallyRules, NVZ_MODEL_LIMITS_NOTE } from './rally-rules.js';
@@ -102,17 +103,16 @@ export function doublesRecovery(positions, { players, hitter, family, target, se
   const result = copy(positions);
   const hittingTeam = players[hitter].team;
   const centralThreat = Math.abs(target.x - 10) < 3;
-  for (const id of PLAYER_IDS) {
+  for (const id of Object.keys(players)) {
     if (protectedIds.has(id)) continue;
     const team = players[id].team;
     const green = team === 'green';
-    const partner = PLAYER_IDS.find(other => other !== id && players[other].team === team);
-    if (!partner) continue;
-    const left = positions[id].x < positions[partner].x || (positions[id].x === positions[partner].x && id < partner);
+    const partner = Object.keys(players).find(other => other !== id && players[other].team === team);
+    const left = partner && (positions[id].x < positions[partner].x || (positions[id].x === positions[partner].x && id < partner));
     const defending = team !== hittingTeam;
     const shift = clamp((target.x - 10) * (defending ? .28 : .18), -2, 2);
     const halfWidth = centralThreat ? 4 : 5;
-    const desiredX = clamp(10 + (left ? -halfWidth : halfWidth) + shift, 2, 18);
+    const desiredX = clamp(10 + (partner ? left ? -halfWidth : halfWidth : 0) + shift, 2, 18);
     // Both servers stay back for the return bounce. The returning pair can
     // approach together, then advance behind a soft third/fifth shot.
     const servingWait = opening === 'serve' && index < 2 && team === servingTeam;
@@ -258,7 +258,7 @@ function makePlay(document) {
     const protectedIds = new Set([document.shots[index + 1]?.hitter, ...(protectedMovement.get(recipe.id) || []), ...Object.keys(recipe.playerMovement || {})]);
     const recovery = recipe.generation?.generatorVersion === 'smart-rally-v3' ? tacticalRecovery : doublesRecovery;
     const endPositions = automaticRecovery
-      ? recovery(previousPositions, { players: document.players, hitter: recipe.hitter, family: recipe.family, target: recipe.target, seconds: recoverySeconds, index, opening: document.opening, servingTeam: document.players[document.shots[0].hitter].team, protectedIds, homePositions: document.initialLayout })
+      ? recovery(previousPositions, { players: activePlayers(document), hitter: recipe.hitter, family: recipe.family, target: recipe.target, seconds: recoverySeconds, index, opening: document.opening, servingTeam: document.players[document.shots[0].hitter].team, protectedIds, homePositions: document.initialLayout })
       : copy(previousPositions);
     if (!automaticRecovery) endPositions[recipe.hitter] = movementTarget(recipe, contact);
     let movementImpossible = false;
@@ -299,7 +299,7 @@ function makePlay(document) {
   const service = resolveServiceContext(document);
   if (document.opening === 'serve' && !service.known) findings.push(finding('context', 'warning', document.shots[0]?.id ?? null, 'The designated serve receiver is unknown. Declare service.server and service.receiver (or an explicit serve receiver) before generating a return. Existing authored shots have been preserved.'));
   const context = document.service ? { service: copy(document.service) } : {};
-  return { play: { id: document.id, name: document.title, description: 'Custom visual play', mode: 'doubles', ...(document.service ? { players: copy(document.players) } : {}), rally: { openingBouncesSatisfied: document.opening === 'midrally', ...context }, steps, ending: document.ending, outcome: { intent: document.ending, afterShotId: accepted.at(-1)?.id ?? null, intentionalFault: document.intentionalFault }, assistance: copy(document.assistance) }, findings, accepted };
+  return { play: { id: document.id, name: document.title, description: 'Custom visual play', mode: document.mode ?? 'doubles', ...(document.service ? { players: copy(document.players) } : {}), rally: { openingBouncesSatisfied: document.opening === 'midrally', ...context }, steps, ending: document.ending, outcome: { intent: document.ending, afterShotId: accepted.at(-1)?.id ?? null, intentionalFault: document.intentionalFault }, assistance: copy(document.assistance) }, findings, accepted };
 }
 
 export function compileDocument(document) {
@@ -419,7 +419,7 @@ export function recompileAssistedDocument(document, compiled, assistedPlay, cove
     return Object.freeze({ ...compiled, findings: Object.freeze(findings), coverage: Object.freeze(copy(coverage).map(guide => ({...guide, explanation:'Suggested coverage only — movement was not applied because the assisted plan is infeasible.'}))) });
   }
   for (const segment of assistedTimeline.segments) {
-    for (const id of PLAYER_IDS) {
+    for (const id of activePlayerIds(document)) {
       const from = segment.previous.positions[id], to = segment.step.positions[id];
       if (distance(from, to) > segment.duration * 14 + 3) {
         const shotId = segment.step.shot?.authoring?.recipeId ?? null;
@@ -429,7 +429,7 @@ export function recompileAssistedDocument(document, compiled, assistedPlay, cove
     }
     const recipe = document.shots.find(shot => shot.id === segment.step.id);
     const original = compiled.timeline.segments.find(item => item.step.id === segment.step.id);
-    for (const id of PLAYER_IDS) {
+    for (const id of activePlayerIds(document)) {
       const peak = automaticActorPeakSpeed(segment, id, document.players[id].handedness);
       const originalPeak = automaticActorPeakSpeed(original, id, document.players[id].handedness);
       if (peak > 18 + 1e-8 && peak > originalPeak + 1e-9) {
@@ -438,7 +438,8 @@ export function recompileAssistedDocument(document, compiled, assistedPlay, cove
       }
     }
     for (const team of ['green', 'orange']) {
-      const pair = PLAYER_IDS.filter(id => document.players[id].team === team);
+      const pair = activePlayerIds(document).filter(id => document.players[id].team === team);
+      if (pair.length < 2) continue;
       const spacing = minimumPairSpacing(segment, pair);
       const bodySpacing = automaticActorPairSpacing(segment, pair, document.players);
       // Assistance must not crowd any pair, including authored movement.

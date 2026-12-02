@@ -4,6 +4,7 @@ import { PARK_LAYOUT } from './park-layout.js';
 import './guided-plays.js';
 import { COURT_LINES } from './court-geometry.js';
 import { mountBuildDiagnostics } from './build-diagnostics-ui.js';
+import { activePlayerIds } from './rally-state.js';
 import { playerLabel } from './player-labels.js';
 // Pickleball Park - Interactive Pickleball Coaching and Strategy
 
@@ -787,7 +788,7 @@ class Pickleboard {
         });
 
         const positions = this.positions[mode];
-        const isDoubles = mode === 'doubles';
+        const playbackRoster = source === 'playback';
         
         // Update positions for all tokens
         Object.keys(positions).forEach(tokenId => {
@@ -798,26 +799,19 @@ class Pickleboard {
         });
         
         // Update player colors based on game mode
-        this.updatePlayerColors(mode);
-        
-        // Show/hide players based on game mode
-        if (this.tokens.player3 && this.tokens.player4) {
-            this.tokens.player3.element.style.display = isDoubles ? 'block' : 'none';
-            this.tokens.player4.element.style.display = isDoubles ? 'block' : 'none';
-            const player3Actor = document.getElementById('player3-actor');
-            const player4Actor = document.getElementById('player4-actor');
-            if (player3Actor) player3Actor.style.display = isDoubles ? 'block' : 'none';
-            if (player4Actor) player4Actor.style.display = isDoubles ? 'block' : 'none';
-            
-            // Also show/hide touch targets
-            if (this.tokens.player3.touchElement) {
-                this.tokens.player3.touchElement.style.display = isDoubles ? 'block' : 'none';
-            }
-            if (this.tokens.player4.touchElement) {
-                this.tokens.player4.touchElement.style.display = isDoubles ? 'block' : 'none';
+        this.updatePlayerColors(playbackRoster ? 'doubles' : mode);
+
+        // Planner singles historically uses slots 1 and 2. Playback uses one
+        // stable member of each team so handedness and colors survive an import.
+        const roster = mode==='singles' && !playbackRoster ? ['player1','player2'] : activePlayerIds({mode});
+        for (const [id,token] of Object.entries(this.tokens)) {
+            if (token.type !== 'player') continue;
+            const display=roster.includes(id) ? 'block' : 'none';
+            for (const node of [token.element,token.touchElement,document.getElementById(id+'-actor')]) {
+                if (node) node.style.display=display;
             }
         }
-        
+
         return true;
     }
     

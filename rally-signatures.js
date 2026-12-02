@@ -4,7 +4,7 @@ import { PHYSICS_VERSION, PHYSICS_V2, solveFlightV2, interceptFlightV2 } from '.
 import { createModel2SegmentV2 } from './play-timeline-v2.js';
 import { resolveShotSemantics, boardToWorld } from './three-d-core.js';
 import { inspectModel2SegmentV2 } from './play-outcome-v2.js';
-import { eligibleHitters, contactRequiresBounce, teamForPlayer } from './rally-state.js';
+import { activePlayerIds, eligibleHitters, contactRequiresBounce, teamForPlayer } from './rally-state.js';
 import { sampleActorFeetV2 } from './play-actors-v2.js';
 import { contactFeetCandidatesV1, boundMovementV1, sampleFeetStateV1, inspectGeneratedMovementV1, inspectGeneratedSpacingV1 } from './rally-movement.js';
 import { planRallyFlightV1, MAX_AUTHORITATIVE_SOLVER_CALLS_PER_TARGET } from './rally-flight-planner.js';
@@ -80,7 +80,7 @@ function prepareRoute({ pendingSegment, pendingRecipe, playerId, contact, feet, 
   const previous = clone(pendingSegment.previous), step = clone(pendingSegment.step);
   const duration = pendingSegment.contactTime + time;
   const movement = {};
-  for (const id of IDS) {
+  for (const id of activePlayerIds(pendingSegment)) {
     const striking = id === pendingSegment.shotSemantics.playerId;
     const origin = striking ? center(pendingSegment.shotSemantics.contact.feet) : previous.positions[id];
     const desired = id === playerId ? feet.stance : step.positions[id];
@@ -89,7 +89,7 @@ function prepareRoute({ pendingSegment, pendingRecipe, playerId, contact, feet, 
     movement[id] = manual(target); step.positions[id] = xy(target);
   }
   const incomingHitter = pendingSegment.shotSemantics.playerId;
-  const pendingMovement = { movement: movement[incomingHitter], playerMovement: Object.fromEntries(IDS.filter(id => id !== incomingHitter).map(id => [id, movement[id]])) };
+  const pendingMovement = { movement: movement[incomingHitter], playerMovement: Object.fromEntries(activePlayerIds(pendingSegment).filter(id => id !== incomingHitter).map(id => [id, movement[id]])) };
   const supplied = pendingRecipe ?? step.shot.authoring;
   if (supplied?.movement?.pinned || Object.values(supplied?.playerMovement || {}).some(value => value.pinned)) return null;
   step.shot.authoring = { ...step.shot.authoring, ...clone(pendingMovement) };
@@ -136,14 +136,14 @@ export function probeSignatureCandidatesV1({ incomingFlight, pendingSegment, pen
     for (const value of [base, supplied]) { delete value.movement; delete value.playerMovement; }
     if (canonical(base) !== canonical(supplied)) throw new TypeError('A signature probe may repair only pending movement fields.');
   }
-  for (const id of IDS) { point(positions?.[id], `positions.${id}`); if (!players?.[id] || !['green', 'orange'].includes(players[id].team) || !['right', 'left'].includes(players[id].handedness)) throw new TypeError('Explicit players and handedness are required.'); }
+  for (const id of Object.keys(players || {})) { point(positions?.[id], `positions.${id}`); if (!players?.[id] || !['green', 'orange'].includes(players[id].team) || !['right', 'left'].includes(players[id].handedness)) throw new TypeError('Explicit players and handedness are required.'); }
   const legal = eligibleHitters({ players, service, contactIndex, opening, previousHitter: pendingSegment.shotSemantics.playerId });
   if (eligibleIds !== undefined && (!Array.isArray(eligibleIds) || new Set(eligibleIds).size !== eligibleIds.length || eligibleIds.some(id => !IDS.includes(id)))) throw new TypeError('Eligible identifiers must be unique represented players.');
   const actors = (eligibleIds ?? [...legal]).filter(id => legal.includes(id)).sort();
   const candidates = [], exclusions = (eligibleIds || []).filter(id => !legal.includes(id)).map(playerId => ({ playerId, code: 'ineligible-service-or-team-role' }));
   if (!actors.length) exclusions.push({ code: 'no-eligible-actors' });
   if (incomingFlight.obstruction) return freeze({ version: SIGNATURE_VERSION, candidates, exclusions: [{ code: 'blocked-incoming-flight' }], work });
-  const play = { id: 'signature-probe', modelVersion: 2, physicsVersion: PHYSICS_VERSION, players: clone(players),
+  const play = { id: 'signature-probe', ...(pendingSegment.mode ? {mode:pendingSegment.mode} : {}), modelVersion: 2, physicsVersion: PHYSICS_VERSION, players: clone(players),
     rally: { openingBouncesSatisfied: opening === 'midrally', service: clone(service) }, ending: 'winner', intentionalFault: false };
   for (const playerId of actors) {
     const player = players[playerId], team = player.team, origin = positions[playerId], history = footState?.[playerId];

@@ -125,7 +125,7 @@ export function createSituationV1({ players, positions, feet = {}, footState = {
   const formations = Object.fromEntries(['green', 'orange'].map(team => {
     const pair = ids.filter(id => teamForPlayer(id, players) === team);
     const up = pair.filter(id => isUp(sampled[id], team)).length;
-    return [team, pair.length === 2 && up === 2 ? 'up' : up === 1 ? 'split' : 'back'];
+    return [team, pair.length > 0 && up === pair.length ? 'up' : up === 1 ? 'split' : 'back'];
   }));
   const band = contactHeightBandV1(at);
   const servingTeam = service.servingTeam ?? teamForPlayer(service.server, players);
@@ -148,9 +148,10 @@ export function createSituationV1({ players, positions, feet = {}, footState = {
   const incomingIntent = optionalText(incoming.intent, 'incoming intent'), incomingFamily = optionalText(incoming.family, 'incoming family');
   let handsExchanges = 0;
   for (let i = priorDecisions.length - 1; i >= 0 && HANDS.has(intentOf(priorDecisions[i])); i--) handsExchanges++;
-  const allFourUp = formations.green === 'up' && formations.orange === 'up';
+  const bothTeamsUp = formations.green === 'up' && formations.orange === 'up';
+  const allFourUp = ids.length === 4 && bothTeamsUp;
   const phase = opening === 'serve' && contactIndex < 3 ? ['serve', 'return', 'third'][contactIndex]
-    : incomingFamily === 'lob' ? 'scramble' : HANDS.has(incomingIntent) ? 'hands' : allFourUp ? 'kitchen' : 'transition';
+    : incomingFamily === 'lob' ? 'scramble' : HANDS.has(incomingIntent) ? 'hands' : bothTeamsUp ? 'kitchen' : 'transition';
   const snapshot = { policyVersion: POLICY_VERSION, contactIndex, opening, hitter, hittingTeam, opponentTeam,
     contact: at, contactKind: optionalText(contact.kind ?? incoming.contactKind, 'contact kind'),
     positions: sampled, feet: actualFeet, hitterFootState: footFacts,

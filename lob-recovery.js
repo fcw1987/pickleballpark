@@ -2,7 +2,7 @@ import { isInNonVolleyZone, isOnCourt } from './court-geometry.js';
 import { resolveFlightParametersV1 } from './rally-targets.js';
 import { model2ContactStance } from './play-planning-v2.js';
 import { defaultFeetAtV1 } from './generated-foot-state.js';
-import { eligibleHitters, contactRequiresBounce, resolveServiceContext } from './rally-state.js';
+import { activePlayers, eligibleHitters, contactRequiresBounce, resolveServiceContext } from './rally-state.js';
 import { solveFlightV2, PHYSICS_V2 } from './play-physics-v2.js';
 import { previewDocumentV2, compileDocumentV2 } from './play-compiler-v2.js';
 
@@ -49,6 +49,7 @@ function receiverOptions(source,segment,flight,ids,returnLane) {
     const options=[],lob=source.shots.at(-1);
     const volleyAllowed=!contactRequiresBounce(source.shots.length,source.opening);
     for(const {volley,t,contact} of contactWindows(flight,volleyAllowed)) for(const id of ids){
+        if (!volley && !isOnCourt(flight.landing)) continue;
         const player=source.players[id],team=player.team,f=forward(team),origin=segment.previous.positions[id];
         if ((22-contact.y)*f<=0 || volley && !lobVolleyInFront({id,team,origin,contact})) continue;
         const hand=player.handedness==='right'?1:-1;
@@ -83,20 +84,8 @@ function receiverOptions(source,segment,flight,ids,returnLane) {
     return options.sort((a,b)=>Number(b.volley)-Number(a.volley)||a.score-b.score);
 }
 
-function terminalLob(source,segment,flight,ids) {
+function terminalLob(source) {
     const doc=structuredClone(source),lob=doc.shots.at(-1);
-    const inPlay=isOnCourt(flight.landing)&&!flight.obstruction;
-    if(inPlay){
-        const id=ids.filter(id=>!protectedEnd(source,segment,id)).sort((a,b)=>
-            distance(segment.previous.positions[a],flight.landing)-distance(segment.previous.positions[b],flight.landing))[0];
-        if(id){
-            const from=segment.previous.positions[id],span=distance(from,flight.landing);
-            const travel=Math.max(0,flight.secondBounceTime-readTime-.18-settleTime)*runningPeak/2;
-            const portion=span>0?Math.min(1,travel/span):0;
-            const target={x:from.x+(flight.landing.x-from.x)*portion,y:from.y+(flight.landing.y-from.y)*portion};
-            lob.playerMovement={...lob.playerMovement,[id]:{intent:'manual',pinned:false,target}};
-        }
-    }
     doc.ending='winner';
     const outcome=previewDocumentV2(doc).derivedOutcome;
     if(!outcome || outcome.shotId!==lob.id) return null;
@@ -108,14 +97,15 @@ function terminalLob(source,segment,flight,ids) {
 // Normal Smart Add uses this for a physical lob at the end of an open rally.
 // Only proposed documents change. Loading or sampling a saved play never
 // invokes a tactical decision. Every proposal must pass full rule compilation.
-export function resolveLobContinuation(source, nextId) {
+export function resolveLobContinuation(source, nextId, { lobAction = 'intercept' } = {}) {
     if(source.modelVersion!==2 || source.ending!=='stop' || source.shots.at(-1)?.family!=='lob') return null;
     const preview=previewDocumentV2(source),segment=preview.timeline.segments.at(-1);
     if (!segment || preview.validShotCount!==source.shots.length) return null;
     const lob=source.shots.at(-1),flight=solveFlightV2(segment.step.shot.physicsV2);
-    const ids=eligibleHitters({players:source.players,service:resolveServiceContext(source),opening:source.opening,
+    const ids=eligibleHitters({players:activePlayers(source),service:resolveServiceContext(source),opening:source.opening,
         contactIndex:source.shots.length,previousHitter:lob.hitter});
-    if(isOnCourt(flight.landing) && !flight.obstruction) {
+    if (lobAction !== 'intercept' && lobAction !== 'leave') throw new TypeError('Choose intercept or leave.');
+    if (lobAction === 'intercept' && !flight.obstruction) {
         // Try the simple straight return first. A partner or the net can close
         // that lane while leaving a crosscourt drop or deeper drive available.
         for(const lane of ['line','crosscourt','deep']) for(const option of receiverOptions(source,segment,flight,ids,lane)){
@@ -136,5 +126,7 @@ export function resolveLobContinuation(source, nextId) {
             if(compileDocumentV2(candidate).validShotCount===candidate.shots.length) return candidate;
         }
     }
-    return terminalLob(source,segment,flight,ids);
+    // An unsuccessful request for a paddle contact cannot select a
+    // different action. Only an explicit leave follows the unplayed flight.
+    return lobAction === 'leave' ? terminalLob(source) : null;
 }

@@ -3,6 +3,8 @@
 // fallback is id ordered so stacked or centerline layouts never rename an
 // athlete when the camera or rally changes.
 
+import { activePlayerIds } from './rally-state.js';
+
 const PLAYER_IDS = Object.freeze(['player1', 'player2', 'player3', 'player4']);
 const TEAM_IDS = Object.freeze({ green: ['player1', 'player2'], orange: ['player3', 'player4'] });
 
@@ -28,6 +30,7 @@ function teamLabels(document, team) {
 }
 
 export function getPlayerLabels(document) {
+  if (document?.mode === 'singles') return {player1:'Green', player3:'Orange'};
   return { ...teamLabels(document, 'green'), ...teamLabels(document, 'orange') };
 }
 
@@ -37,7 +40,7 @@ export function playerLabel(id, document) {
 
 export function playerChoices(document) {
   const labels = getPlayerLabels(document);
-  return PLAYER_IDS.map(id => [id, labels[id]]);
+  return activePlayerIds(document).map(id => [id, labels[id]]);
 }
 
 export { PLAYER_IDS };

@@ -15,6 +15,7 @@ import {
 } from './three-d-core.js';
 import { sampleActorPresentation, selectCameraRelativeDirection } from './three-d-presentation.js';
 import { loadReferenceAthleteAssets, ReferenceAthleteResources as AthleteResources, createReferenceAthlete as createAthlete, updateReferenceAthlete as updateAthlete } from './reference-athletes.js';
+import { activePlayerIds } from './rally-state.js';
 import { COURT_ATHLETES, courtAthleteIndex } from './court-athlete-roster.js';
 import { loadCourtAthlete } from './emerald-athlete.js';
 import { ReadableBall, TerminalEventMarkers } from './three-d-ball.js';
@@ -520,7 +521,10 @@ class ThreeDPlaybackViewer {
     }
 
     applyAthletes(segment,localTime,trail) {
+        const activeIds=activePlayerIds(this.currentPlay);
         for(const [id,actor] of this.playerObjects) {
+            actor.visible=activeIds.includes(id);
+            if(!actor.visible){delete this.coverageSamples[id];continue;}
             let sample;
             if(segment) sample=sampleActorPresentation({instructionalMovement:true,articulatedMotion:Boolean(actor.userData.courtAthlete),segment,timeline:this.timeline,seconds:segment.startTime+localTime,playerId:id,localTime,cameraPosition:this.camera.position,cameraTarget:this.cameraTarget,handedness:actor.userData.handedness});
             else {

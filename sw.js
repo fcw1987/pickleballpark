@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'pickleboard-';
-const STATIC_CACHE = `${CACHE_PREFIX}static-v50`;
+const STATIC_CACHE = `${CACHE_PREFIX}static-v51`;
 const LEGACY_CACHES = new Set(['pickleboard-cache-v1']);
 const APP_SHELL_URL = new URL('./index.html', self.location).href;
 const STATIC_ASSETS = [
@@ -93,6 +93,11 @@ const STATIC_ASSETS = [
   './player-coverage-canvas.js',
   './player-coverage-ui.js',
   './player-coverage.css',
+  './rally-body-contact.js',
+  './rally-shot-events.js',
+  './rally-shot-options.js',
+  './rally-shot-score.js',
+  './rally-shot-session.js',
   './rally-rules.js',
   './rally-state.js',
   './rally-tactics.js',

@@ -1,3 +1,5 @@
+import { createShotSession } from './rally-shot-session.js';
+import { activePlayerIds, effectiveServiceCourt } from './rally-state.js';
 import { emeraldTeaching, emeraldReachFindings } from './three-d-presentation.js';
 import { createStarterDocument, validateDocument, documentFromTemplate, MAX_SHOTS } from './play-document.js';
 import { DraftStore, EditHistory, STORAGE_KEY, DRAFT_CAPACITY_CODE } from './builder-storage.js';
@@ -59,9 +61,10 @@ export class PlayBuilder {
         let document;
         try { document = this.store.loadLast(); } catch (error) { this.saveStatus = `Storage recovery needed: ${error.message}. Export your work as a backup.`; }
         this.document = document || createStarterDocument({ demonstrateTeamMovement: true });
+        this.transientStarterId=document ? null : this.document.id;
         // Fresh tabs have independent unsaved work. A shared starter id would
         // let a later first save overwrite another tab before either observed it.
-        if(!document)this.document.id=id();
+        if(!document)this.transientStarterId=this.document.id=id();
         if(document)this.saveStatus='Saved on this device';
         this.pristineSource=JSON.stringify(this.document);
         this.persistedSource=document?this.pristineSource:null;
@@ -236,7 +239,7 @@ export class PlayBuilder {
         const previousChapters=this.chapters,previousDuration=this.session.duration,previousTime=this.session.clock.elapsed;
         this.compiled = {...compileEffectiveCandidate(this.document)};
         this.compiled.findings=[...this.compiled.findings,...emeraldReachFindings(this.compiled.timeline)];
-        const play = this.compiled.play || {id:this.document.id,name:this.document.title,description:'Incomplete draft',mode:'doubles',steps:[{id:'start',label:'Starting layout',description:'Add a shot to preview this draft.',durationMs:0,positions:copy(this.document.initialLayout)}]};
+        const play = this.compiled.play || {id:this.document.id,name:this.document.title,description:'Incomplete draft',mode:this.document.mode ?? 'doubles',steps:[{id:'start',label:'Starting layout',description:'Add a shot to preview this draft.',durationMs:0,positions:copy(this.document.initialLayout)}]};
         const chapters=buildShotChapters(this.compiled.timeline,{shotIds:this.document.shots.slice(0,this.compiled.validShotCount).map(shot=>shot.id)});
         const mappedSeconds=seconds!=null?Math.max(0,Math.min(this.compiled.timeline.duration,seconds)):first?0:mapSemanticPlayhead(previousChapters,chapters,previousTime,previousDuration,this.compiled.timeline.duration);
         const engine=this.board.plays;
@@ -327,6 +330,23 @@ export class PlayBuilder {
         });
         this.addQueue=task;return task;
     }
+    // A decision session owns its seed, clock and score. Preview and commit
+    // leave the editable play, Undo history and playback clock intact.
+    createShotSession(options={}) {
+        const doc=this.document, activeIds=activePlayerIds(doc);
+        const includeLayout=doc.opening==='serve'||Boolean(options.flightInput);
+        const players=Object.fromEntries(activeIds.map(id=>[id,{...doc.players[id],
+            ...(includeLayout?{position:copy(doc.initialLayout[id])}:{})}]));
+        const context=resolveServiceContext(doc);
+        const service={};
+        if(context.server) service.server=context.server;
+        if(context.receiver) service.receiver=context.receiver;
+        const serverPoint=doc.initialLayout[context.server];
+        const court=effectiveServiceCourt(context)??(serverPoint
+            ? (context.servingTeam==='green')===(serverPoint.x<10)?'right':'left' : null);
+        if(court) service.court=court;
+        return createShotSession({mode:doc.mode??'doubles',activeIds,players,service,...options});
+    }
     async randomRally(options={}) {
         // Exact-count callers retain the original compatibility API. The
         // visible dialog sends lengthFeel and always uses the physical engine.
@@ -340,7 +360,7 @@ export class PlayBuilder {
             // options inherit saved preferences; neither changes current routes.
             const stacking=Object.hasOwn(options,'stacking')?options.stacking:this.document.stacking;
             if(stacking!==null)validateStackingV1(stacking,players);
-            input=normalizeRallyInputV1({players,seed:options.seed??crypto.getRandomValues(new Uint32Array(1))[0],
+            input=normalizeRallyInputV1({players,...(this.document.mode === 'singles' ? {mode:'singles'} : {}),seed:options.seed??crypto.getRandomValues(new Uint32Array(1))[0],
                 options:{lengthFeel:options.lengthFeel??'natural',lobRecovery:LOB_RECOVERY_VERSION,pairPositioning:PAIR_POSITIONING_VERSION},
                 ...(stacking!=null?{stacking}:{})});
         } catch(error){this.message=error.message;this.render();return {ok:false,error:this.message};}
@@ -372,7 +392,8 @@ export class PlayBuilder {
             }
             const candidate=copy(result.document);
             if(candidate?.modelVersion!==2||candidate.physicsVersion!=='play-physics-v2'||candidate.generation?.mode!=='engine'
-                ||candidate.generation.seed!==input.seed||JSON.stringify(candidate.generation.input)!==JSON.stringify({players:input.players,layout:input.layout,service:input.service,options:input.options,...(input.stacking?{stacking:input.stacking}:{})})
+                ||candidate.generation.seed!==input.seed||JSON.stringify(candidate.generation.input)!==JSON.stringify({...(input.mode?{mode:input.mode}:{}),players:input.players,layout:input.layout,service:input.service,options:input.options,...(input.stacking?{stacking:input.stacking}:{})})
+                ||(candidate.mode??'doubles')!==(input.mode??'doubles')
                 ||JSON.stringify(candidate.stacking)!==JSON.stringify(input.stacking)
                 ||JSON.stringify(result.outcome)!==JSON.stringify(candidate.outcome)||!candidate.outcome)throw Error('The rally worker result did not match this request. Your current play was kept.');
             const evaluated=evaluateFullCandidate(candidate);
@@ -569,6 +590,16 @@ export class PlayBuilder {
             if(this.board.plays.activePlay)this.board.plays.exit();
             this.board.endDrag?.();if(this.board.isDrawing)this.board.endDrawing?.();
             this.plannerSnapshot=this.board.captureBoardState();
+            if (this.document.id === this.transientStarterId && this.persistedSource === null && !this.hasUnsavedChanges &&
+                this.plannerSnapshot.mode !== (this.document.mode ?? 'doubles')) {
+                const starter = createStarterDocument({demonstrateTeamMovement:true, mode:this.plannerSnapshot.mode});
+                starter.id = this.document.id;
+                for (const id of ['player1','player2','player3','player4']) {
+                    const token = [REDACTED_SECRET] === 'singles' && id === 'player3' ? 'player2' : id;
+                    starter.players[id].handedness = this.plannerSnapshot.handedness[token];
+                }
+                this.document=starter;this.pristineSource=JSON.stringify(starter);this.history=new EditHistory(starter);
+            }
             this.workspace='builder';this.board.courtFirstComposition=true; this.view='2d'; globalThis.document.body.classList.add('builder-workspace');
             this.installPlay(true,this.savedPlayhead); this.render();
             if(this.savedView==='3d')await this.switchView('3d');
@@ -659,7 +690,7 @@ export class PlayBuilder {
             else if(action==='pauseForEditing')this.pause();
             else if(action==='emeraldCoaching' || action==='coachingPlayer'){
                 if(action==='coachingPlayer'){
-                    if(!this.document.players[value]) return;
+                    if(!activePlayerIds(this.document).includes(value)) return;
                     this.coachingPlayer=value;
                 } else this.emeraldCoaching=Boolean(value);
                 if(this.board.threeD){
@@ -731,7 +762,7 @@ export class PlayBuilder {
                 // Restoring the 3D view may await assets. A later play choice,
                 // edit, history operation or return to Planner owns the source.
                 if(sourceIntent!==this.sourceIntent)return {ok:false,error:'A newer edit or play choice was kept.'};
-                if(action==='new'){const fresh=createStarterDocument();fresh.id=id();fresh.title='Untitled play';fresh.shots=[];this.loadDocument(fresh,{persist:false});this.message='Choose Add to create the first hit. Each Add continues your rally.';}
+                if(action==='new'){const fresh=createStarterDocument({mode:this.document.mode});fresh.id=id();fresh.title='Untitled play';fresh.shots=[];this.loadDocument(fresh,{persist:false});this.message='Choose Add to create the first hit. Each Add continues your rally.';}
                 else if(action==='open')this.loadDocument(this.store.open(value),{persist:false,saved:true});
                 else if(action==='template'){const template=PICKLEBOARD_PLAYS.find(p=>p.id===value);if(template){const draft=documentFromTemplate(template);draft.id=id();this.loadDocument(draft,{persist:false});}}
                 else {const imported=this.store.importJSON(value);imported.id=id();this.loadDocument(imported);this.message='Imported as a separate copy. Existing saved plays were kept.';}
@@ -744,7 +775,16 @@ export class PlayBuilder {
                 if(plannerIntent!==this.sourceIntent)return {ok:false,error:'A newer edit or play choice was kept.'};
                 const state=this.workspace==='planner'?this.board.captureBoardState():this.plannerSnapshot;await this.setWorkspace('builder');
                 if(plannerIntent!==this.sourceIntent)return {ok:false,error:'A newer edit or play choice was kept.'};
-                this.edit(doc=>{doc.initialLayout=copy(state.positions);for(const [key,handedness]of Object.entries(state.handedness))doc.players[key].handedness=handedness;doc.annotations=state.drawings.map(d=>({type:'path',d}));});
+                this.edit(doc=>{
+                    doc.initialLayout=copy(state.positions);
+                    for(const [key,handedness] of Object.entries(state.handedness)) doc.players[key].handedness=handedness;
+                    if (state.mode === 'singles') {
+                        doc.mode='singles'; delete doc.stacking;
+                        doc.initialLayout.player3=copy(state.positions.player2);
+                        doc.players.player3.handedness=state.handedness.player2;
+                    } else delete doc.mode;
+                    doc.annotations=state.drawings.map(d=>({type:'path',d}));
+                });
             }
             this.render();return {ok:true};
         } catch(error){this.message=error.message;this.render();return {ok:false,error:error.message};}

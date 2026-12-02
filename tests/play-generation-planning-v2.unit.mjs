@@ -118,16 +118,21 @@ test('incoming probe does not solve unrelated outgoing launch physics',()=>{
   assert.equal(observeGenerationPlanningSessionV2(session),before);
 });
 
-test('delivered unsupported geometry is inspected synchronously and never committed',()=>{
-  const source=readModel2Fixture('around-the-post'),session=createGenerationPlanningSessionV2(source);
+test('delivered post contact is an observable fault; impossible Erne geometry is inspected synchronously and never committed',()=>{
+  const source=readModel2Fixture('around-the-post');
   const recipe=structuredClone(source.shots[0]);
   recipe.intent='drive';recipe.family='drive';recipe.contactOverride={x:-1.05,y:18};
   source.initialLayout.ball={x:-1.05,y:18};
   const isolated=createGenerationPlanningSessionV2(source),before=observeGenerationPlanningSessionV2(isolated);
   recipe.target={x:-.55,y:32};recipe.physics={apexFeet:2.2};
-  const result=commitGenerationRecipeV2(isolated,recipe);
+  const delivered=commitGenerationRecipeV2(createGenerationPlanningSessionV2(source),recipe);
+  assert.equal(delivered.committed,true);
+  const first=[...delivered.inspection.physicalCandidates].sort((a,b)=>a.time-b.time)[0];
+  assert.equal(first.reason,'post');
+  assert.equal(first.ruleRef,'10.C.4');
+  const result=commitGenerationRecipeV2(isolated,{...recipe,intent:'erne'});
   assert.equal(result.ok,true);assert.equal(result.committed,false);
-  assert.ok(result.inspection.violations.length||result.inspection.physicalCandidates.some(candidate=>candidate.unsupportedReason));
+  assert.ok(result.inspection.violations.some(issue=>issue.code==='erne-geometry'));
   assert.equal(observeGenerationPlanningSessionV2(isolated),before);
 });
 

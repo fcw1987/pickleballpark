@@ -1,6 +1,6 @@
 // Serializable origin of an engine point. This module never regenerates a
 // document: authored edits remain independent of their recorded provenance.
-import { SERVICE_COURT_CONVENTION } from './rally-state.js';
+import { SERVICE_COURT_CONVENTION, activePlayerIds } from './rally-state.js';
 import { normalizeStackingV1, createDefaultStackingLayoutV1 } from './rally-stacking.js';
 
 export const RALLY_ENGINE_VERSION = 'rally-engine-v1';
@@ -10,11 +10,11 @@ export const RALLY_PHYSICS_VERSION = 'play-physics-v2';
 export const RALLY_STYLE_IDS = Object.freeze(['pro', 'advanced', 'intermediate', 'beginner']);
 export const RALLY_FLAVOUR_IDS = Object.freeze(['balanced', 'bangers', 'kitchen-masters', 'lobbers']);
 export const RALLY_PLAYER_IDS = Object.freeze(['player1', 'player2', 'player3', 'player4']);
-export const LOB_RECOVERY_VERSION = 'planted-v2';
+export const LOB_RECOVERY_VERSION = 'planted-v3';
 export const PAIR_POSITIONING_VERSION = 'ball-side-v1';
 export const RALLY_DEFAULT_OPTIONS = Object.freeze({ lengthFeel: 'natural', winner: 'either', signatureShots: true, maxShots: 99 });
 const TEAMS = ['green', 'orange'];
-const INPUT_KEYS = ['players', 'layout', 'service', 'seed', 'options', 'stacking', 'signal', 'onProgress'];
+const INPUT_KEYS = ['mode', 'players', 'layout', 'service', 'seed', 'options', 'stacking', 'signal', 'onProgress'];
 const fail = (path, text) => { throw new TypeError(`${path} ${text}`); };
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
@@ -63,12 +63,12 @@ function normalizePlayers(value) {
       style: choice(item.style, RALLY_STYLE_IDS, `${path}.style`), flavour: choice(item.flavour === undefined ? 'balanced' : item.flavour, RALLY_FLAVOUR_IDS, `${path}.flavour`) }];
   }));
 }
-function normalizeService(value, players) {
+function normalizeService(value, players, mode) {
   if (value === undefined) value = { server: 'player1', receiver: 'player3', court: 'right' };
   object(value, 'service', ['server', 'receiver', 'court', 'courtConvention', 'correctPositionsAtScoreCall']);
   required(value, ['server', 'receiver'], 'service');
-  const server = choice(value.server, RALLY_PLAYER_IDS, 'service.server');
-  const receiver = choice(value.receiver, RALLY_PLAYER_IDS, 'service.receiver');
+  const server = choice(value.server, activePlayerIds({mode}), 'service.server');
+  const receiver = choice(value.receiver, activePlayerIds({mode}), 'service.receiver');
   if (players[server].team === players[receiver].team) fail('service.receiver', 'must belong to the receiving team.');
   const result = { server, receiver, court: choice(value.court === undefined ? 'right' : value.court, ['right', 'left'], 'service.court'),
     courtConvention: choice(value.courtConvention === undefined ? SERVICE_COURT_CONVENTION : value.courtConvention, [SERVICE_COURT_CONVENTION], 'service.courtConvention') };
@@ -108,7 +108,7 @@ function normalizeOptions(value) {
   return { lengthFeel: choice(value.lengthFeel === undefined ? 'natural' : value.lengthFeel, ['natural', 'short', 'long', 'epic'], 'options.lengthFeel'),
     winner: choice(value.winner === undefined ? 'either' : value.winner, ['either', ...TEAMS], 'options.winner'), signatureShots,
     // Missing in historical recipes. Preserve their exact seeded selection.
-    ...(own(value,'lobRecovery')?{lobRecovery:choice(value.lobRecovery,['planted-v1',LOB_RECOVERY_VERSION],'options.lobRecovery')}:{}),
+    ...(own(value,'lobRecovery')?{lobRecovery:choice(value.lobRecovery,['planted-v1','planted-v2',LOB_RECOVERY_VERSION],'options.lobRecovery')}:{}),
     ...(own(value, 'pairPositioning') ? { pairPositioning: choice(value.pairPositioning, [PAIR_POSITIONING_VERSION], 'options.pairPositioning') } : {}),
     maxShots: integer(value.maxShots === undefined ? 99 : value.maxShots, 1, 99, 'options.maxShots') };
 }
@@ -117,9 +117,11 @@ function normalizeOptions(value) {
 export function normalizeRallyInputV1(value) {
   object(value, 'rally input', INPUT_KEYS);
   const seed = integer(value.seed, 0, 0xffffffff, 'seed');
-  const players = normalizePlayers(value.players), service = normalizeService(value.service, players);
+  const mode = choice(value.mode ?? 'doubles', ['singles', 'doubles'], 'mode');
+  if (mode === 'singles' && value.stacking !== undefined) fail('stacking', 'requires doubles partners.');
+  const players = normalizePlayers(value.players), service = normalizeService(value.service, players, mode);
   const stacking = normalizeStackingV1(value.stacking, players);
-  return freeze({ players, layout: normalizeLayout(value.layout, players, service, stacking), service, seed, options: normalizeOptions(value.options),
+  return freeze({ ...(mode === 'singles' ? {mode} : {}), players, layout: normalizeLayout(value.layout, players, service, stacking), service, seed, options: normalizeOptions(value.options),
     ...(stacking !== undefined ? { stacking } : {}) });
 }
 
@@ -137,10 +139,10 @@ export function validateGenerationRecipeV1(value) {
   } else if (own(value, 'flightPlannerVersion')) fail('generation.flightPlannerVersion', 'is unsupported for rally-policy-v1.');
   choice(value.physicsVersion, [RALLY_PHYSICS_VERSION], 'generation.physicsVersion');
   const seed = integer(value.seed, 0, 0xffffffff, 'generation.seed');
-  object(value.input, 'generation.input', ['players', 'layout', 'service', 'options', 'stacking']);
+  object(value.input, 'generation.input', ['mode','players', 'layout', 'service', 'options', 'stacking']);
   required(value.input, ['players', 'layout', 'service', 'options'], 'generation.input');
   const normalized = normalizeRallyInputV1({ ...value.input, seed });
-  const normalizedInput = { players: normalized.players, layout: normalized.layout, service: normalized.service, options: normalized.options,
+  const normalizedInput = { ...(normalized.mode ? {mode:normalized.mode} : {}), players: normalized.players, layout: normalized.layout, service: normalized.service, options: normalized.options,
     ...(normalized.stacking !== undefined ? { stacking: normalized.stacking } : {}) };
   if (canonical(value.input) !== canonical(normalizedInput)) fail('generation.input', 'must record all normalized settings explicitly.');
   object(value.selection, 'generation.selection', ['attempts', 'selectedAttempt', 'selectedSeed']);
@@ -157,7 +159,7 @@ export function createRallyRequestRecipeV1(normalized) {
   const input = normalizeRallyInputV1(normalized);
   return freeze({ mode: 'engine', generatorVersion: RALLY_ENGINE_VERSION, policyVersion: RALLY_POLICY_VERSION,
     flightPlannerVersion: RALLY_FLIGHT_PLANNER_VERSION, physicsVersion: RALLY_PHYSICS_VERSION, seed: input.seed,
-    input: { players: input.players, layout: input.layout, service: input.service, options: input.options,
+    input: { ...(input.mode ? {mode:input.mode} : {}), players: input.players, layout: input.layout, service: input.service, options: input.options,
       ...(input.stacking !== undefined ? { stacking: input.stacking } : {}) },
     selection: null });
 }

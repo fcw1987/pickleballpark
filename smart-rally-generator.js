@@ -7,7 +7,7 @@ import { lobVolleyInFront } from './play-actors-v2.js';
 import { compileDocument, automaticActorPeakSpeed, automaticActorPairSpacing } from './play-compiler.js';
 import { createStarterDocument, MAX_SHOTS, validateDocument } from './play-document.js';
 import { validateRallyRules } from './rally-rules.js';
-import { eligibleHitters, resolveServiceContext, receivingServiceBox } from './rally-state.js';
+import { activePlayers, activePlayerIds, eligibleHitters, resolveServiceContext, receivingServiceBox } from './rally-state.js';
 import { rankContactCandidates } from './rally-tactics.js';
 import {
   SMART_GENERATOR_VERSION, automaticOwnership, documentSourceIdentity,
@@ -69,8 +69,8 @@ function normalizedAttempts(value, fallback, maximum, label, { allowZero = false
   return value;
 }
 
-function baseDocument(seed, length) {
-  const starter = createStarterDocument();
+function baseDocument(seed, length, mode) {
+  const starter = createStarterDocument({ mode });
   starter.id = `random-rally-${seed >>> 0}-${length}`;
   starter.title = `Random Rally · ${length} hits · seed ${seed >>> 0}`;
   starter.shots = [];
@@ -115,10 +115,10 @@ function targetFor(team, family, next, openingPoint, service) {
 }
 
 function hittersFor(document, index, previous, next, positions, availableSeconds) {
-  const eligible = [...eligibleHitters({ players: document.players, service: resolveServiceContext(document), contactIndex: index, opening: document.opening, previousHitter: previous?.hitter })]
+  const eligible = [...eligibleHitters({ players: activePlayers(document), service: resolveServiceContext(document), contactIndex: index, opening: document.opening, previousHitter: previous?.hitter })]
     .filter(id => !previous || previous.receiver === 'auto' || previous.receiver === id);
   if (!previous) return eligible;
-  return rankContactCandidates({ eligible, positions, contact: previous.target, players: document.players, availableSeconds }).map(item => item.id);
+  return rankContactCandidates({ eligible, positions, contact: previous.target, players: activePlayers(document), availableSeconds }).map(item => item.id);
 }
 
 function nextShotId(document, index) {
@@ -158,7 +158,7 @@ function tacticalContinuity(compiled, document) {
     if (recipe?.generation?.generatorVersion !== SMART_GENERATOR_VERSION) continue;
     const automaticMovement = recipe.movement.intent === 'advance' && !recipe.movement.pinned &&
       recipe.authoring?.ownership === 'automatic' && recipe.authoring.fields?.includes('movement');
-    for (const id of PLAYER_IDS) {
+    for (const id of activePlayerIds(document)) {
       const from = segment.previous.positions[id], to = segment.step.positions[id];
       const logicalDistance = Math.hypot(to.x - from.x, to.y - from.y);
       // Board playback eases between logical endpoints independently of the
@@ -170,10 +170,10 @@ function tacticalContinuity(compiled, document) {
       } else if (logicalDistance > segment.duration * 18 + .01) return false;
     }
     for (const team of ['green', 'orange']) {
-      const ids = PLAYER_IDS.filter(id => document.players[id].team === team);
+      const ids = activePlayerIds(document).filter(id => document.players[id].team === team);
       const [a,b] = ids.map(id => segment.step.positions[id]);
       if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 2.5) return false;
-      if (automaticMovement && automaticActorPairSpacing(segment, ids, document.players) < 2.5) return false;
+      if (ids.length === 2 && automaticMovement && automaticActorPairSpacing(segment, ids, document.players) < 2.5) return false;
     }
   }
   return true;
@@ -200,7 +200,7 @@ async function appendNext(document, index, random, { signal, maxAttempts = MAX_A
   const compiledPrefix = previous ? compileDocument(document) : null;
   const positions = compiledPrefix ? compiledPrefix.play.steps.at(-1).positions : document.initialLayout;
   const availableSeconds = compiledPrefix?.timeline.segments.at(-1)?.duration ?? 0;
-  const netPosition = previous && PLAYER_IDS.some(id => document.players[id].team !== document.players[previous.hitter].team && Math.min(positions[id].y, 44 - positions[id].y) >= 11);
+  const netPosition = previous && activePlayerIds(document).some(id => document.players[id].team !== document.players[previous.hitter].team && Math.min(positions[id].y, 44 - positions[id].y) >= 11);
   const families = familyChoices(index, document.opening, previous, random, { allowVolley, netPosition });
   const attempted = new Set();
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -231,7 +231,7 @@ async function appendNext(document, index, random, { signal, maxAttempts = MAX_A
         // hits: its next Add must itself retain a continuation. Lookahead never
         // mutates the prefix or changes the per-shot attempt bound.
         const endPositions = result.compiled.play.steps.at(-1).positions;
-        const defenders = PLAYER_IDS.filter(id => candidate.players[id].team !== candidate.players[hitter].team);
+        const defenders = activePlayerIds(candidate).filter(id => candidate.players[id].team !== candidate.players[hitter].team);
         const distantLanding = defenders.every(id => Math.hypot(endPositions[id].x - candidateShot.target.x, endPositions[id].y - candidateShot.target.y) > 5);
         const needsLookahead = lookahead && (continuationDepth > 0 || distantLanding) && candidate.shots.length < MAX_SHOTS;
         if (needsLookahead) {
@@ -248,8 +248,8 @@ async function appendNext(document, index, random, { signal, maxAttempts = MAX_A
   return { document: null, result: { ok: false, reason: `No compatible continuation was found after ${maxAttempts} bounded attempts.` } };
 }
 
-async function buildRally(length, seed, { signal, onProgress, base = null, maxAttempts = MAX_ATTEMPTS_PER_SHOT, maxBacktracks = MAX_BACKTRACKS } = {}) {
-  const initial = base ? copy(base) : baseDocument(seed, length);
+async function buildRally(length, seed, { signal, onProgress, base = null, mode, maxAttempts = MAX_ATTEMPTS_PER_SHOT, maxBacktracks = MAX_BACKTRACKS } = {}) {
+  const initial = base ? copy(base) : baseDocument(seed, length, mode);
   initial.shots = Array.isArray(initial.shots) ? initial.shots.slice(0, 0) : [];
   delete initial.templateSource;
   initial.generation = { mode: 'random', generatorVersion: SMART_GENERATOR_VERSION, seed: seed >>> 0, requestedHits: length };
@@ -310,7 +310,7 @@ export async function proposeSmartAdd(sourceDocument, options = {}) {
     const maxAttempts = normalizedAttempts(options.maxAttempts, MAX_ATTEMPTS_PER_SHOT, MAX_ATTEMPTS_PER_SHOT, 'maxAttempts');
     if(source.modelVersion===2 && source.shots.at(-1)?.family==='lob' && source.shots.length<MAX_SHOTS) {
       checkCancelled(options.signal);
-      const document=resolveLobContinuation(source,nextShotId(source,source.shots.length));
+      const document=resolveLobContinuation(source,nextShotId(source,source.shots.length),options);
       const evaluated=document && evaluateCandidate(document);
       if(!evaluated?.ok) return failure({operation:'smart-add',sourceDocument:source,seed,
         reason:evaluated?.reason || 'No legal lob recovery or physical ending could be established from these footprints.'});
@@ -347,7 +347,7 @@ export async function proposeRandomRally({ length, seed = DEFAULT_SEED, sourceDo
   try {
     const boundedAttempts = normalizedAttempts(maxAttempts, MAX_ATTEMPTS_PER_SHOT, MAX_ATTEMPTS_PER_SHOT, 'maxAttempts');
     const boundedBacktracks = normalizedAttempts(maxBacktracks, MAX_BACKTRACKS, MAX_BACKTRACKS, 'maxBacktracks', { allowZero: true });
-    const document = await buildRally(normalized, normalizedSeedValue, { signal, onProgress, maxAttempts: boundedAttempts, maxBacktracks: boundedBacktracks });
+    const document = await buildRally(normalized, normalizedSeedValue, { mode:sourceDocument?.mode, signal, onProgress, maxAttempts: boundedAttempts, maxBacktracks: boundedBacktracks });
     if (!document) return makeProposal({ operation: 'random-rally', sourceDocument, seed: normalizedSeedValue, reason: `Could not produce exactly ${normalized} valid hits within bounded search (${boundedAttempts} attempts per shot, ${boundedBacktracks} backtracks).` });
     const evaluation = completeEvaluation(document, { allowOpeningPrefix: normalized === 1 });
     if (!evaluation.ok || evaluation.validShotCount !== normalized) return makeProposal({ operation: 'random-rally', sourceDocument, seed: normalizedSeedValue, reason: evaluation.reason || 'The generated rally did not pass complete validation.' });
