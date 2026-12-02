@@ -595,7 +595,7 @@ export class PlayBuilder {
                 const starter = createStarterDocument({demonstrateTeamMovement:true, mode:this.plannerSnapshot.mode});
                 starter.id = this.document.id;
                 for (const id of ['player1','player2','player3','player4']) {
-                    const token = [REDACTED_SECRET] === 'singles' && id === 'player3' ? 'player2' : id;
+                    const token = this.plannerSnapshot.mode === 'singles' && id === 'player3' ? 'player2' : id;
                     starter.players[id].handedness = this.plannerSnapshot.handedness[token];
                 }
                 this.document=starter;this.pristineSource=JSON.stringify(starter);this.history=new EditHistory(starter);
