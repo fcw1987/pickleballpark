@@ -4,6 +4,10 @@
 import { compileDocument, recompileAssistedDocument } from './play-compiler.js';
 import { validateDocument } from './play-document.js';
 import { validateRallyRules } from './rally-rules.js';
+import { activePlayerIds, effectiveServiceCourt, resolveServiceContext, SERVICE_COURT_CONVENTION } from './rally-state.js';
+import { sampleActorBoardPositionV2 } from './play-actors-v2.js';
+import { resolveTargetV1, resolveFlightParametersV1 } from './rally-targets.js';
+import { narrateShotV1 } from './rally-narration.js';
 import { applyCoverageAssistance } from './coverage-assistance.js';
 
 export const PROPOSAL_VERSION = 1;
@@ -177,6 +181,45 @@ const FAMILY_DEFAULTS = Object.freeze({
   overhead: { arc: 'medium', pace: 'firm', contactStyle: 'auto' }
 });
 
+const TARGET_REGION = Object.freeze({
+  serve:'deep-middle', return:'deep-middle', drive:'deep-feet', drop:'kitchen-middle',
+  dink:'kitchen-straight', volley:'transition-feet', reset:'kitchen-middle',
+  lob:'deep-overhead', overhead:'open-court'
+});
+
+function updateGeneratedDelivery(source, shot, index, owned) {
+  const {family,hitter}=shot;
+  const intent=source.opening==='serve' && index===2 && ['drop','drive'].includes(family)
+    ? 'third-shot-'+family : family;
+  if(owned('intent')) shot.intent=intent;
+  if(owned('narration')) shot.narration=narrateShotV1({intent:shot.intent??intent});
+  if(owned('quality')) shot.quality='neutral';
+  if(owned('contactOverride') && !['erne','around-the-post'].includes(shot.intent)) delete shot.contactOverride;
+  if(!owned('target') && !owned('physics')) return;
+  const segment=compileEffectiveCandidate(source).timeline?.segments.find(s=>s.step.id===shot.id);
+  if(!segment) {
+    if(owned('physics')) delete shot.physics;
+    return;
+  }
+  const contact=segment.shotSemantics.contact.point;
+  const team=source.players[hitter].team;
+  const candidate={family,intent:shot.intent??intent,arc:shot.arc,pace:shot.pace,targetRegion:TARGET_REGION[family]};
+  const ids=activePlayerIds(source);
+  const players=Object.fromEntries(ids.map(id=>[id,source.players[id]]));
+  const positions=Object.fromEntries(ids.map(id=>[id,sampleActorBoardPositionV2(segment,id,segment.contactTime)]));
+  const context=resolveServiceContext(source);
+  const court=effectiveServiceCourt(context) ?? ((team==='green')===(contact.x<10)?'right':'left');
+  const service={...context,court,courtConvention:SERVICE_COURT_CONVENTION};
+  if(owned('target')) shot.target=resolveTargetV1({candidate,players,situation:{hitter,hittingTeam:team,contact,positions,service},draws:{lateral:.5,depth:.5}});
+  if(owned('physics')) {
+    // Fall back to family/pace/arc geometry when the bounded nominal planner
+    // cannot deliver the requested target. Compilation still adjudicates it.
+    delete shot.physics;
+    try {shot.physics=resolveFlightParametersV1({candidate,contact,team,target:shot.target,quality:shot.quality??'neutral'}).physics;}
+    catch(error) {if(!(error instanceof RangeError)) throw error;}
+  }
+}
+
 /**
  * Propose a family change using only fields explicitly marked automatic. A
  * legacy or authored field is protected even when it currently equals a
@@ -201,11 +244,19 @@ export async function proposeFamilyChange(sourceDocument, { shotId, index, famil
     if (family === 'serve') {
       if (shot.family !== 'serve') changed.serveMethod = 'volley';
     } else delete changed.serveMethod;
+    if(source.modelVersion===2 && shot.family!==family) {
+      updateGeneratedDelivery(source,changed,shotIndex,owned);
+      if(changed.authoring?.fields) changed.authoring.fields=changed.authoring.fields.filter(field=>Object.hasOwn(changed,field));
+    }
     const evaluated = evaluateCandidate(candidate);
     const changes = proposalChanges(source, candidate);
-    if (!evaluated.ok) {
+    const contactConflict = source.modelVersion===2 && evaluated.findings.find(item=>
+      item.shotId===changed.id && item.kind==='feasibility' &&
+      (family==='volley' && item.message.startsWith('A volley requires') ||
+       family==='overhead' && item.message.includes('standing overhead contact window')));
+    if (!evaluated.ok || contactConflict) {
       const protectedChanges = changes.filter(change => change.path !== `shots[${shotIndex}].family` && !change.path.endsWith('.serveMethod') && change.ownership !== 'automatic');
-      const reason = protectedChanges.length ? `The requested ${family} remains selected, but protected ${protectedChanges.map(change => change.path.split('.').at(-1)).join(', ')} prevent a validated continuation.` : evaluated.reason;
+      const reason = protectedChanges.length ? `The requested ${family} remains selected, but protected ${protectedChanges.map(change => change.path.split('.').at(-1)).join(', ')} prevent a validated continuation.` : contactConflict?.message || evaluated.reason;
       return Object.freeze({ ...makeProposal({ operation: 'family-change', sourceDocument: source, document: candidate, seed: null, changes, reason }), ok: false });
     }
     return makeProposal({ operation: 'family-change', sourceDocument: source, document: candidate, changes, reason: `Changed Shot ${shotIndex + 1} to ${family}; authored fields remain protected.` });

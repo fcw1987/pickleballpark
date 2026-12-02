@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { validateDocument } from '../play-document.js';
 import { compileDocument } from '../play-compiler.js';
+import { derivedOutcomeForDecisionV2 } from '../play-outcome-v2.js';
 import { previewDocumentV2 } from '../play-compiler-v2.js';
 import { validateRallyRules } from '../rally-rules.js';
 import { normalizeRallyInputV1, createGenerationRecipeV1, createRallyRequestRecipeV1, RALLY_POLICY_VERSION } from '../rally-recipe.js';
@@ -405,7 +406,11 @@ function unsupportedGroundedDocument() {
   const document = model2Document({ ending: 'winner', generation: createGenerationRecipeV1(normalizeRallyInputV1({ seed: 7 })),
     shots: [model2Shot({ id: 'support-lob', hitter: 'player1', family: 'lob', intent: 'lob', target: { x: 7, y: 39 }, arc: 'high', physics: { apexFeet: 18 } }),
       model2Shot({ id: 'support-high-contact', hitter: 'player3', family: 'overhead', intent: 'overhead', contactMode: 'volley', target: { x: 7, y: 7 }, pace: 'firm', arc: 'low' })] });
-  document.outcome = previewDocumentV2(document).derivedOutcome;
+  // This deliberately impossible pose needs an authored declaration to test
+  // validation. The preview correctly refuses to certify it for scoring.
+  const preview = previewDocumentV2(document);
+  assert.equal(preview.derivedOutcome, null);
+  document.outcome = derivedOutcomeForDecisionV2(preview.timeline.outcome);
   validateDocument(document);
   return document;
 }

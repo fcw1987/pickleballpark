@@ -1,3 +1,4 @@
+import { activePlayerIds } from './rally-state.js';
 import { validGeneratedRouteCertificateShape } from './generated-route-certificates.js';
 // Versioned, renderer-independent source data for the visual play builder.
 import { PICKLEBOARD_PLAYS } from './play-catalog.js';
@@ -29,7 +30,7 @@ export const MODEL2_AUTHORING_FIELDS = Object.freeze([...SHOT_AUTHORING_FIELDS,
 ]);
 export const MODEL2_PHYSICS_VERSION = 'play-physics-v2';
 export const MODEL2_INTENTS = Object.freeze(['serve', 'deep-return', 'third-shot-drop', 'third-shot-drive', 'block', 'reset', 'cross-court-dink', 'middle-dink', 'straight-dink', 'backhand-dink', 'speed-up', 'counter', 'put-away', 'lob', 'overhead', 'erne', 'around-the-post', ...FAMILIES]);
-const MODEL2_REASONS = Object.freeze(['net', 'long', 'wide', 'unreachable', 'second-bounce', 'body', 'nvz-foot', 'nvz-momentum', 'two-bounce']);
+const MODEL2_REASONS = Object.freeze(['net', 'long', 'wide', 'unreachable', 'second-bounce', 'body', 'nvz-foot', 'nvz-momentum', 'two-bounce', 'post', 'under-net', 'net-gap', 'serve-target', 'own-side-landing']);
 
 const copy = value => globalThis.structuredClone ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 const fail = (path, message) => { throw new TypeError(`${path} ${message}`); };
@@ -134,19 +135,28 @@ function validateModel2Shot(shot, path) {
   }
   if (shot.contactEvidence !== undefined) {
     const evidence = shot.contactEvidence;
-    keys(evidence, ['feet', 'feetEstablishedOutsideNVZ', 'momentum'], `${path}.contactEvidence`);
+    keys(evidence, ['feet', 'feetEstablishedOutsideNVZ', 'momentum', 'footprintModel','partnerContact'], `${path}.contactEvidence`);
+    if (evidence.footprintModel !== undefined) choice(evidence.footprintModel, ['generated-grounded-sole-v1'], `${path}.contactEvidence.footprintModel`);
     model2Feet(evidence.feet, `${path}.contactEvidence.feet`);
     if (typeof evidence.feetEstablishedOutsideNVZ !== 'boolean') fail(`${path}.contactEvidence.feetEstablishedOutsideNVZ`, 'must be boolean.');
+    const checkPartner = (observed, at) => {
+      if (observed === undefined) return;
+      keys(observed, ['actor','feet'], at);
+      choice(observed.actor, PLAYER_IDS, at + '.actor');
+      model2Feet(observed.feet, at + '.feet');
+    };
+    checkPartner(evidence.partnerContact,path+'.contactEvidence.partnerContact');
     if (evidence.momentum !== undefined) {
-      keys(evidence.momentum, ['afterContactSeconds', 'feet', 'balanced'], `${path}.contactEvidence.momentum`);
+      keys(evidence.momentum, ['afterContactSeconds', 'feet', 'balanced','partnerContact'], `${path}.contactEvidence.momentum`);
       boundedNumber(evidence.momentum.afterContactSeconds, .001, 5, `${path}.contactEvidence.momentum.afterContactSeconds`);
+      checkPartner(evidence.momentum.partnerContact,path+'.contactEvidence.momentum.partnerContact');
       model2Feet(evidence.momentum.feet, `${path}.contactEvidence.momentum.feet`);
       if (evidence.momentum.balanced !== false) fail(`${path}.contactEvidence.momentum.balanced`, 'must be false for continuing volley momentum.');
     }
   }
 }
 function validateModel2Document(value) {
-  keys(value, ['schemaVersion', 'modelVersion', 'physicsVersion', 'id', 'title', 'initialLayout', 'players', 'shots', 'annotations', 'assistance', 'opening', 'ending', 'intentionalFault', 'service', 'outcome', 'generation', 'stacking', 'defaultFootState'], 'document');
+  keys(value, ['schemaVersion', 'modelVersion', 'mode', 'physicsVersion', 'id', 'title', 'initialLayout', 'players', 'shots', 'annotations', 'assistance', 'opening', 'ending', 'intentionalFault', 'service', 'outcome', 'generation', 'stacking', 'defaultFootState'], 'document');
   choice(value.physicsVersion, [MODEL2_PHYSICS_VERSION], 'physicsVersion');
   if (value.generation !== undefined) validateGenerationRecipeV1(value.generation);
   keys(value.initialLayout, [...PLAYER_IDS, 'ball'], 'initialLayout');
@@ -167,9 +177,9 @@ function validateModel2Document(value) {
   choice(outcome.reason, MODEL2_REASONS, 'outcome.reason');
   if (!value.shots.some(shot => shot.id === outcome.shotId)) fail('outcome.shotId', 'must identify a represented shot.');
   string(outcome.ruleRef, 'outcome.ruleRef', 80);
-  if (outcome.faultingActor !== null) choice(outcome.faultingActor, PLAYER_IDS, 'outcome.faultingActor');
+  if (outcome.faultingActor !== null) choice(outcome.faultingActor, activePlayerIds(value), 'outcome.faultingActor');
   if (outcome.reason === 'body') {
-    choice(outcome.struckActor, PLAYER_IDS, 'outcome.struckActor');
+    choice(outcome.struckActor, activePlayerIds(value), 'outcome.struckActor');
     const shot = value.shots.find(shot => shot.id === outcome.shotId);
     const serveHitsServingTeam = shot.family === 'serve' && outcome.faultingActor === shot.hitter && value.players[outcome.struckActor].team === value.players[shot.hitter].team;
     // This is the structural exception only. Independent solved evidence must
@@ -263,6 +273,8 @@ export function validateDocument(value) {
   assertJsonBounds(value);
   object(value, 'document');
   if (value.schemaVersion !== SCHEMA_VERSION) fail('schemaVersion', `must be ${SCHEMA_VERSION}.`);
+  if (value.mode !== undefined) choice(value.mode, ['doubles', 'singles'], 'mode');
+  if (value.mode === 'singles' && value.stacking !== undefined) fail('stacking', 'requires doubles partners.');
   if (![1, 2].includes(value.modelVersion)) fail('modelVersion', 'must be 1 or 2.');
   string(value.id, 'id', 128);
   string(value.title, 'title', 120);
@@ -287,8 +299,8 @@ export function validateDocument(value) {
     if (ids.has(shot.id)) fail(`${path}.id`, 'must be unique.');
     ids.add(shot.id);
     choice(shot.family, FAMILIES, `${path}.family`);
-    choice(shot.hitter, PLAYER_IDS, `${path}.hitter`);
-    if (shot.receiver !== 'auto') choice(shot.receiver, PLAYER_IDS, `${path}.receiver`);
+    choice(shot.hitter, activePlayerIds(value), `${path}.hitter`);
+    if (shot.receiver !== 'auto') choice(shot.receiver, activePlayerIds(value), `${path}.receiver`);
     choice(shot.contactStyle, CONTACT_STYLES, `${path}.contactStyle`);
     point(shot.target, `${path}.target`, { offCourt: value.modelVersion === 2 });
     if (value.modelVersion === 2) {
@@ -303,7 +315,7 @@ export function validateDocument(value) {
     if (shot.playerMovement !== undefined) {
       object(shot.playerMovement, `${path}.playerMovement`);
       for (const [player, movement] of Object.entries(shot.playerMovement)) {
-        choice(player, PLAYER_IDS, `${path}.playerMovement player`);
+        choice(player, activePlayerIds(value), `${path}.playerMovement player`);
         if (player === shot.hitter) fail(`${path}.playerMovement.${player}`, 'use movement for the hitter, not two competing commands.');
         validateMovement(movement, `${path}.playerMovement.${player}`);
       }
@@ -327,8 +339,8 @@ export function validateDocument(value) {
   // declare a receiver on the serve recipe; no position-based migration.
   if (value.service !== undefined) {
     object(value.service, 'service');
-    choice(value.service.server, PLAYER_IDS, 'service.server');
-    choice(value.service.receiver, PLAYER_IDS, 'service.receiver');
+    choice(value.service.server, activePlayerIds(value), 'service.server');
+    choice(value.service.receiver, activePlayerIds(value), 'service.receiver');
     if (value.players[value.service.server].team === value.players[value.service.receiver].team) fail('service.receiver', 'must belong to the receiving team.');
     if (value.service.court !== undefined) choice(value.service.court, ['right', 'left'], 'service.court');
     if (value.service.courtConvention !== undefined) choice(value.service.courtConvention, [SERVICE_COURT_CONVENTION], 'service.courtConvention');
@@ -353,11 +365,12 @@ const templateBaseFields = play => ({
   opening: play.rally?.openingBouncesSatisfied ? 'midrally' : 'serve', ending: 'stop', intentionalFault: false
 });
 
-export function createStarterDocument({ demonstrateTeamMovement = false } = {}) {
+export function createStarterDocument({ demonstrateTeamMovement = false, mode = 'doubles' } = {}) {
   const document = {
     schemaVersion: SCHEMA_VERSION,
     modelVersion: 1,
     id: 'starter-draft',
+    ...(mode === 'singles' ? {mode} : {}),
     title: 'Starter Serve, Return & Third',
     initialLayout: {
       player1: { x: 15, y: -1 }, player2: { x: 5, y: -1 },
@@ -377,7 +390,7 @@ export function createStarterDocument({ demonstrateTeamMovement = false } = {}) 
     opening: 'serve', ending: 'stop', intentionalFault: false,
     service: { server: 'player1', receiver: 'player3', court: 'left', courtConvention: SERVICE_COURT_CONVENTION }
   };
-  if (demonstrateTeamMovement) {
+  if (demonstrateTeamMovement && mode !== 'singles') {
     // Authored routes for the fresh three-shot demonstration. A blank draft
     // and an existing saved play retain their own movement and assignments.
     const moveTo = (x, y) => ({ intent: 'manual', pinned: false, target: { x, y } });

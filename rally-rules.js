@@ -1,6 +1,6 @@
 // Scoped rule checks for facts represented by a Play. Strategy is never treated as a rule.
 import { compilePlayTimeline } from './three-d-core.js';
-import { COURT_DIMENSIONS, isInNonVolleyZone, isInServiceBox, serviceBoxForServer } from './court-geometry.js';
+import { classifyLanding, isInNonVolleyZone, isLegalServeFoot } from './court-geometry.js';
 import { resolveServiceContext, serviceIdentityIssues, receivingServiceBox, teamForPlayer } from './rally-state.js';
 import { validateModel2Rules } from './play-outcome-v2.js';
 
@@ -70,14 +70,11 @@ export function validateRallyRules(play,timeline=null){
         if(!serve||serve.shotSemantics.contact.kind!=='serve')violations.push(violation(play,'opening-serve','A full-rally example must begin with a serve.',serve?.step.id,serve?.shotSemantics.playerId));
         else{
             const box=receivingServiceBox(service,serve.shotSemantics.contact.point),landing=serve.step.shot.to;
-            const beyondKitchen=serve.shotSemantics.contact.point.y<COURT_DIMENSIONS.netY?
-                landing.y>COURT_DIMENSIONS.farKitchenLineY:landing.y<COURT_DIMENSIONS.nearKitchenLineY;
-            if(!isInServiceBox(landing,box)||!beyondKitchen)violations.push(violation(play,'serve-target','The serve must land diagonally in the service court beyond the non-volley-zone line.',serve.step.id,serve.shotSemantics.playerId));
+            if(classifyLanding({point:landing,hitterTeam:teamForPlayer(serve.shotSemantics.playerId,play.players),serveBox:box}))violations.push(violation(play,'serve-target','The serve must land diagonally in the service court beyond the non-volley-zone line.',serve.step.id,serve.shotSemantics.playerId));
             const feet=serve.shotSemantics.contact.feet;
             if(feet.length){
-                const near=serve.shotSemantics.contact.point.y<COURT_DIMENSIONS.netY;
-                const minX=box.minX===0?10:0,maxX=box.minX===0?20:10;
-                if(feet.some(foot=>(near?foot.y>=0:foot.y<=44)||foot.x<minX||foot.x>maxX))violations.push(violation(play,'serve-foot-position','The server must keep grounded feet behind the baseline and within the correct serving-area extensions.',serve.step.id,serve.shotSemantics.playerId));
+                const team=teamForPlayer(serve.shotSemantics.playerId,play.players);
+                if(feet.some(foot=>!isLegalServeFoot(foot,team,box)))violations.push(violation(play,'serve-foot-position','The server must keep grounded feet behind the baseline and within the correct serving-area extensions.',serve.step.id,serve.shotSemantics.playerId));
             }
         }
         if(bounceCount(serve)!==1)violations.push(violation(play,'serve-bounce','The served ball must bounce exactly once before the return.',serve?.step.id,serve?.shotSemantics.playerId));

@@ -2,6 +2,16 @@
 // This is a per-rally model, not a match scoring/officiating engine.
 import { serviceBoxForServer } from './court-geometry.js';
 export const RALLY_PLAYER_IDS = Object.freeze(['player1', 'player2', 'player3', 'player4']);
+const SINGLES_PLAYERS = Object.freeze(['player1', 'player3']);
+
+/** Four positions remain serializable in historical diagrams. Only the active
+ * players may move, hit, be struck or be assigned an outcome. */
+export function activePlayerIds(source) {
+  return source?.mode === 'singles' ? SINGLES_PLAYERS : RALLY_PLAYER_IDS;
+}
+export function activePlayers(source) {
+  return source?.mode === 'singles' ? Object.fromEntries(SINGLES_PLAYERS.map(id => [id, source.players[id]])) : source.players;
+}
 export const RALLY_INTELLIGENCE_VERSION = 'rally-intelligence-v1';
 export const SERVICE_COURT_CONVENTION = 'server-perspective-v1';
 

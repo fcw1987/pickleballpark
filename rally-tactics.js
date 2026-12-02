@@ -87,12 +87,12 @@ export function tacticalRecovery(positions, { players, hitter, family, target, s
     if (!positions[id] || protectedIds.has(id)) continue;
     const team = teamForPlayer(id, players), near = team === 'green';
     const partner = ids.find(other => other !== id && teamForPlayer(other, players) === team);
-    if (!partner || !positions[partner]) continue;
+    if (partner && !positions[partner]) continue;
     const left = leftPlayers.get(team) === id;
     const defending = team !== hittingTeam;
     const shift = clamp((target.x - 10) * (defending ? .28 : .18), -2, 2);
     const halfWidth = Math.abs(target.x - 10) < 3 ? 4 : 5;
-    const x = clamp(10 + (left ? -halfWidth : halfWidth) + shift, 2, 18);
+    const x = clamp(10 + (partner ? left ? -halfWidth : halfWidth : 0) + shift, 2, 18);
     const servingWait = opening === 'serve' && index < 2 && team === servingTeam;
     const approach = team === hittingTeam && (family === 'return' || ((soft || family === 'volley') && seconds >= .12));
     const defendLob = defending && family === 'lob';
@@ -100,7 +100,7 @@ export function tacticalRecovery(positions, { players, hitter, family, target, s
     const from = positions[id], length = distance(from, { x, y });
     const fraction = length ? Math.min(1, Math.max(0, seconds) * REACH_MODEL.recoverySpeedFeetPerSecond / length) : 0;
     result[id] = { x: from.x + (x - from.x) * fraction, y: from.y + (y - from.y) * fraction };
-    if (protectedIds.has(partner)) {
+    if (partner && protectedIds.has(partner)) {
       // Stop before the protected partner's space, including along the route.
       // A pin never grants permission to move the pinned player out of the way.
       const pin = positions[partner], dx = result[id].x - from.x, dy = result[id].y - from.y;
@@ -129,7 +129,7 @@ export function tacticalRecovery(positions, { players, hitter, family, target, s
 export function createTacticalSnapshot({ play, timeline, elapsed = 0, document, players = document?.players ?? play?.players, positions: sampledPositions } = {}) {
   if (!play || !timeline || !Number.isFinite(elapsed)) throw new TypeError('A Play, compiled timeline and finite elapsed time are required.');
   const sampled = samplePlayState(timeline, elapsed), segment = sampled.segment;
-  const records = players ?? Object.fromEntries(Object.keys(sampled.positions).filter(id => id !== 'ball').map(id => [id, { team: teamForPlayer(id), handedness: 'right' }]));
+  const records = (play.mode === 'singles' && players) ? Object.fromEntries(['player1', 'player3'].map(id => [id,players[id]])) : players ?? Object.fromEntries(Object.keys(sampled.positions).filter(id => id !== 'ball').map(id => [id, { team: teamForPlayer(id), handedness: 'right' }]));
   const positions = sampledPositions ?? sampled.positions;
   const service = resolveServiceContext(document ?? play);
   const opening = document?.opening ?? (play.rally?.openingBouncesSatisfied ? 'midrally' : 'serve');

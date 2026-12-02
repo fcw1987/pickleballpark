@@ -1,3 +1,4 @@
+import { activePlayerIds } from './rally-state.js';
 import { GuidedPixelActors } from './guided-pixel-actors.js';
 // Guided Plays retain their board/snapshot interface and consume the shared timeline.
 import { PICKLEBOARD_PLAYS } from './play-catalog.js';
@@ -105,6 +106,7 @@ class GuidedPlayEngine {
         this.pause();
         timeline = timeline || suppliedTimeline || compilePlayTimeline(play);
         this.validateTimelineModel(play, timeline);
+        if(this.activePlay?.mode!==play.mode)this.board.setGameMode(play.mode,{source:'playback'});
         this.activePlay = play; this.timeline = timeline;
         this.chapters = buildShotChapters(timeline);
         this.session.reset(timeline.duration); this.session.seek(seconds);
@@ -113,7 +115,7 @@ class GuidedPlayEngine {
         return timeline;
     }
     validatePlay(play) {
-        if (!play.id || !play.name || play.mode !== 'doubles' || !Array.isArray(play.steps) || !play.steps.length) {
+        if (!play.id || !play.name || !['doubles','singles'].includes(play.mode) || !Array.isArray(play.steps) || !play.steps.length) {
             throw new Error(`Invalid play definition: ${play.id || 'unknown'}`);
         }
         if (play.modelVersion !== undefined && ![1, 2].includes(play.modelVersion)) throw new Error('Unsupported playback model version.');
@@ -315,7 +317,7 @@ class GuidedPlayEngine {
         const segment = seconds > 0 ? this.timeline.segments.find(item => seconds < item.endTime - 1e-9) || this.timeline.segments.at(-1) : null;
         const local = segment ? Math.max(0, Math.min(segment.duration, seconds - segment.startTime)) : 0;
         const positions = {}, samples = {};
-        for (const id of ['player1', 'player2', 'player3', 'player4']) {
+        for (const id of activePlayerIds(this.activePlay)) {
             const sample = segment ? sampleActorPresentation({ segment, timeline: this.timeline, seconds, playerId: id, localTime: local,
                 cameraPosition: { x: 0, y: 12, z: 10 }, cameraTarget: { x: 0, y: 0, z: 0 }, handedness: this.board.tokens[id].handedness }) : null;
             const p=sample?.worldPosition||boardToWorld(this.activePlay.steps[0].positions[id]);

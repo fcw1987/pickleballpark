@@ -1,7 +1,9 @@
 import { certifyGeneratedRouteExclusion, matchesGeneratedRouteCertificate } from './generated-route-certificates.js';
 // Geometry/evidence checks for opt-in model 2. Labels never establish a fault.
-import { isInNonVolleyZone, isInServiceBox } from './court-geometry.js';
-import { receivingServiceBox, resolveServiceContext, serviceIdentityIssues, teamForPlayer, oppositeTeam } from './rally-state.js';
+import { classifyLanding, netSupportRuling, isInNonVolleyZone, isOnCourt, isLegalServeFoot, ballEntirelyInOwnEnd, PARTNER_CONTACT_SPAN_FEET } from './court-geometry.js';
+import { firstTorsoContact, EVENT_TIME_EPSILON } from './rally-body-contact.js';
+import { groundedSoleClearsNVZV1 } from './generated-grounded-sole.js';
+import { receivingServiceBox, resolveServiceContext, serviceIdentityIssues, teamForPlayer, oppositeTeam, activePlayerIds } from './rally-state.js';
 import { REACH_MODEL } from './rally-tactics.js';
 import { PHYSICS_VERSION, PHYSICS_V2, solveFlightV2 } from './play-physics-v2.js';
 import { sampleActorBoardPositionV2, sampleActorFeetV2, GROUNDED_CONTACT_HEIGHT_FEET } from './play-actors-v2.js';
@@ -14,10 +16,9 @@ const finitePoint = p => Boolean(p && Number.isFinite(p.x) && Number.isFinite(p.
 const contactTime = s => s.startTime + s.contactTime;
 const recipeOf = s => s.step.shot.authoring || {};
 const footCenter = feet => ({ x: (feet[0].x + feet[1].x) / 2, y: (feet[0].y + feet[1].y) / 2 });
-const onCourt = p => p.x >= -EPS && p.x <= 20 + EPS && p.y >= -EPS && p.y <= 44 + EPS;
+const onCourt = isOnCourt;
 const inApron = p => p.x >= -8 - EPS && p.x <= 28 + EPS && p.y >= -8 - EPS && p.y <= 52 + EPS;
 const inOwnEnd = (p, team) => team === 'green' ? p.y < 22 - EPS : p.y > 22 + EPS;
-const ballEntirelyInOwnEnd = (p, team) => team === 'green' ? p.y + R <= 22 + EPS : p.y - R >= 22 - EPS;
 function violation(play, code, message, segment = null, actor = null, category = 'rule') {
   return Object.freeze({ code, classification: 'UNEXPECTED', expected: false, message,
     stepId: segment?.step.id ?? null, playId: play?.id ?? null, ...(actor ? { actor } : {}), category });
@@ -73,20 +74,24 @@ function bodyContact(segment, solved, endTime, actor, ignoreInitialContact = fal
   const momentumSpeeds = (segment.model2Momentum || []).filter(entry => entry.actor === actor).map(entry => distance(entry.from, entry.to) / Math.max(.001, entry.time - entry.contactTime));
   const actorSpeedBound = Math.max(routeSpeed, ...momentumSpeeds, 18);
   const count = Math.max(256, Math.min(4096, Math.ceil(endTime * (maximumHorizontalSpeed + actorSpeedBound) / (radius / 4))));
-  let previous = 0, clearedContact = !ignoreInitialContact || !inside(0);
-  if (inside(0) && clearedContact) return 0;
-  for (let i = 1; i <= count; i++) {
-    const time = endTime * i / count;
-    const touching = inside(time);
-    if (!clearedContact) { if (!touching) clearedContact = true; previous = time; continue; }
-    if (touching) {
-      let low = previous, high = time;
-      for (let j = 0; j < 40; j++) { const mid = (low + high) / 2; if (inside(mid)) high = mid; else low = mid; }
-      return high;
-    }
-    previous = time;
+  const duration = segment.originalDuration ?? segment.duration;
+  const contact = segment.contactTime, release = Math.min(duration, contact + .12);
+  const breaks = [0, duration, duration/2, contact, release, (duration+release)/2].map(t=>t-contact);
+  for (const m of segment.model2Momentum || []) if (m.actor === actor)
+    breaks.push(m.contactTime-contactTime(segment),m.time-contactTime(segment));
+  // Work in relative time here to retain the actor sampler's original arithmetic.
+  const hit = firstTorsoContact(solved,{launchTime:0,startTime:0,endTime,routeBreaks:breaks,
+    positionAt:t=>actorAt(segment,actor,t),ignoreInitialContact});
+  if (hit === null || hit === 0) return hit;
+  // Keep the serialized time of historical crossings that have a bracket
+  // in the old sweep. A true graze may have no positive-width bracket.
+  const index=Math.max(1,Math.min(count,Math.ceil(hit*count/endTime)));
+  let low=endTime*(index-1)/count, high=endTime*index/count;
+  if (!inside(low) && inside(high)) {
+    for (let j=0;j<40;j++) {const mid=(low+high)/2; if (inside(mid)) high=mid; else low=mid;}
+    if (Math.abs(high-hit)<EVENT_TIME_EPSILON) return high;
   }
-  return null;
+  return hit;
 }
 
 // Selective feasibility uses the identical swept torso test and represented
@@ -107,14 +112,19 @@ export function inspectBodyPathV2(segment,solved,actors) {
 // Lipschitz margin covers motion between samples; an ambiguous case is not an ace.
 function assessTerminalReach(play, segment, solved) {
   const end = solved.secondBounceTime ?? solved.totalDuration;
-  const count = 256, step = end / count;
+  const fullOpening = !play.rally?.openingBouncesSatisfied;
+  const needsBounce = fullOpening && (segment.rallyLeg === 1 || segment.rallyLeg === 2);
+  const start = needsBounce ? solved.firstLandingTime : 0;
+  const count = 256, step = (end - start) / count;
   const speed = Math.max(...solved.stages.map(s => Math.hypot(s.vx, s.vz)));
   const safety = (speed + REACH_MODEL.speedFeetPerSecond) * step / 2;
   const hitterTeam = teamForPlayer(segment.shotSemantics.playerId, play.players);
-  const players = PLAYERS.filter(id => teamForPlayer(id, play.players) !== hitterTeam).map(actor => {
+  const service = resolveServiceContext(play);
+  const players = activePlayerIds(play).filter(id => teamForPlayer(id, play.players) !== hitterTeam &&
+    (!fullOpening || segment.rallyLeg !== 1 || id === service.receiver)).map(actor => {
     const from = actorAt(segment, actor, 0); let minimum = Infinity, atTime = 0;
     for (let i = 0; i <= count; i++) {
-      const time = end * i / count, ball = solved.sampleBoard(time);
+      const time = start + (end-start) * i / count, ball = solved.sampleBoard(time);
       const radius = REACH_MODEL.paddleReachFeet + Math.max(0, time - REACH_MODEL.reactionSeconds) * REACH_MODEL.speedFeetPerSecond;
       const clearance = distance(from, ball) - radius;
       if (clearance < minimum) { minimum = clearance; atTime = time; }
@@ -134,76 +144,110 @@ function geometricCandidates(play, segment, solved, isLast) {
   const results = [], shot = segment.step.shot, actor = segment.shotSemantics.playerId;
   const end = shot.physicsV2.endTimeSeconds ?? solved.firstLandingTime;
   const add = (reason, t, at, faultingActor, ruleRef, details) => {
-    if (t <= end + EPS) results.push(makeCandidate(play, segment, reason, t, at, faultingActor, ruleRef, details));
+    if (t <= end + EVENT_TIME_EPSILON) results.push(makeCandidate(play, segment, reason, t, at, faultingActor, ruleRef, details));
   };
   const obstruction = solved.obstruction;
-  if (obstruction && obstruction.kind !== 'net') add(obstruction.kind, obstruction.time, obstruction.position, actor,
-    obstruction.kind === 'post' ? '13.B.1' : obstruction.kind === 'net-gap' ? '13.D.1' : '13.E.1', { unsupportedReason: true });
-  if (solved.terminal?.reason === 'net') add('net', solved.terminal.time, solved.terminal.position, actor, '10.C.2');
-  else if (solved.firstLandingTime <= end + EPS) {
-    const landing = solved.landing;
-    if (landing.y < -EPS || landing.y > 44 + EPS) add('long', solved.firstLandingTime, landing, actor, '10.C.1');
-    else if (landing.x < -EPS || landing.x > 20 + EPS) add('wide', solved.firstLandingTime, landing, actor, '10.C.1');
-    else if (inOwnEnd(landing, teamForPlayer(actor, play.players))) add('own-side-landing', solved.firstLandingTime, landing, actor, '10.C.2', { unsupportedReason: true });
-    else if (segment.shotSemantics.contact.kind === 'serve') {
-      const box = receivingServiceBox(resolveServiceContext(play), segment.shotSemantics.contact.point);
-      const beyond = teamForPlayer(actor, play.players) === 'green' ? landing.y > 29 + EPS : landing.y < 15 - EPS;
-      if (!isInServiceBox(landing, box) || !beyond) add('serve-target', solved.firstLandingTime, landing, actor, '7.E.1', { unsupportedReason: true });
-    }
+  const serving = segment.shotSemantics.contact.kind === 'serve';
+  const team = teamForPlayer(actor, play.players);
+  if (obstruction && obstruction.kind !== 'net') {
+    const ruling = netSupportRuling(obstruction.kind, serving);
+    if (ruling) add(ruling.reason, obstruction.time, obstruction.position, actor, ruling.ruleRef,
+      ruling.disposition === 'replay' ? {unsupportedReason:true} : {});
+  }
+  const serveBox = serving ? receivingServiceBox(resolveServiceContext(play), segment.shotSemantics.contact.point) : null;
+  if (solved.terminal?.reason === 'net') {
+    const ruleRef=serving ? classifyLanding({point:solved.terminal.position,hitterTeam:team,serveBox}).ruleRef : '10.C.2';
+    add('net', solved.terminal.time, solved.terminal.position, actor, ruleRef);
+  }
+  else if (solved.firstLandingTime <= end + EVENT_TIME_EPSILON) {
+    const ruling = classifyLanding({point:solved.landing,hitterTeam:team,serveBox});
+    if (ruling) add(ruling.reason, solved.firstLandingTime, solved.landing, actor, ruling.ruleRef);
   }
   // The hitter has just used a paddle. Other actors' torso collision precedes
   // a later out/second bounce when it actually happens first.
-  for (const struckActor of PLAYERS) {
+  for (const struckActor of activePlayerIds(play)) {
     const time = bodyContact(segment, solved, end, struckActor, struckActor === actor);
     if (time === null) continue;
     const serve = segment.shotSemantics.contact.kind === 'serve';
     const sameTeam = teamForPlayer(struckActor, play.players) === teamForPlayer(actor, play.players);
-    const serveHitsReceiverBeforeLanding = serve && !sameTeam && time < solved.firstLandingTime - EPS;
+    const serveHitsReceiverBeforeLanding = serve && !sameTeam && time < solved.firstLandingTime - EVENT_TIME_EPSILON;
     const receiver = serveHitsReceiverBeforeLanding ? resolveServiceContext(play).receiver : null;
-    const receiverKnown = PLAYERS.includes(receiver) && teamForPlayer(receiver, play.players) !== teamForPlayer(actor, play.players);
+    const receiverKnown = activePlayerIds(play).includes(receiver) && teamForPlayer(receiver, play.players) !== teamForPlayer(actor, play.players);
     const faultingActor = serve && sameTeam ? actor : serveHitsReceiverBeforeLanding ? receiver : struckActor;
     add('body', time, solved.sampleBoard(time), faultingActor,
       serve && sameTeam ? '7.E.4' : serveHitsReceiverBeforeLanding ? '7.E.5' : '10.C.3',
       { struckActor, ...(serveHitsReceiverBeforeLanding && !receiverKnown ? { unsupportedReason: true } : {}) });
   }
-  if (isLast && play.ending !== 'stop' && solved.secondBounceTime !== null && solved.secondBounceTime <= end + EPS) {
+  if (isLast && play.ending !== 'stop' && solved.secondBounceTime !== null && solved.secondBounceTime <= end + EVENT_TIME_EPSILON) {
     const reach = assessTerminalReach(play, segment, solved);
     const declaredCertificate=play.outcome?.shotId===segment.step.id?play.outcome?.evidence?.generatedRouteCertificate:null;
     const generatedRouteCertificate=declaredCertificate?certifyGeneratedRouteExclusion(play,segment,solved,{version:declaredCertificate.version}):null;
     const certified=matchesGeneratedRouteCertificate(declaredCertificate,generatedRouteCertificate);
     const defender = [...reach.players].sort((a, b) => a.minSampledClearanceFeet - b.minSampledClearanceFeet || a.actor.localeCompare(b.actor))[0]?.actor;
-    add(!certified && reach.unreachable ? 'unreachable' : 'second-bounce', solved.secondBounceTime, solved.sampleBoard(solved.secondBounceTime),
-      !certified && reach.unreachable ? null : certified ? [...generatedRouteCertificate.actors].sort((a,b)=>a.continuousLowerBoundFeet-b.continuousLowerBoundFeet||a.actor.localeCompare(b.actor))[0].actor : defender, '10.B.1', { reach, ...(certified?{generatedRouteCertificate}:{}) });
+    const winner = !certified && reach.unreachable;
+    const certificateDefender = certified && [...generatedRouteCertificate.actors]
+      .filter(entry=>reach.players.some(player=>player.actor===entry.actor))
+      .sort((a,b)=>a.continuousLowerBoundFeet-b.continuousLowerBoundFeet||a.actor.localeCompare(b.actor))[0]?.actor;
+    const faultingActor = winner ? null : certificateDefender || defender;
+    add(winner ? 'unreachable' : 'second-bounce', solved.secondBounceTime, solved.sampleBoard(solved.secondBounceTime),
+      faultingActor, '10.B.1', {reach,...(!reach.players.length ? {unsupportedReason:true}:{}),
+        ...(certified ? {generatedRouteCertificate}:{})});
   }
   return results;
 }
 
-function contactCandidates(play, segment, shotIndex, violations) {
+// A partner's presence in the kitchen by itself has no effect. This record
+// attests physical contact and must agree with the independently sampled
+// partner stance at the time of observation.
+function observedPartner(play, segment, actor, feet, observation, seconds, violations, segments) {
+  if (!observation) return null;
+  const partner=observation.actor, observedAt=contactTime(segment)+seconds;
+  const invalidate=()=>violations.push(violation(play,'partner-contact-evidence',
+    'Physical partner contact needs a reachable active teammate and two observed feet matching the court at that time.',segment,actor,'model'));
+  if (partner===actor || !activePlayerIds(play).includes(partner) || teamForPlayer(partner,play.players)!==teamForPlayer(actor,play.players)
+      || feet?.length!==2 || observation.feet?.length!==2
+      || distance(footCenter(feet),footCenter(observation.feet))>PARTNER_CONTACT_SPAN_FEET+EPS) {
+    invalidate();return null;
+  }
+  const observedSegment=segments.find(s=>observedAt<s.startTime+s.duration) ?? segments.at(-1);
+  const expected=sampleActorFeetV2(observedSegment,partner,observedAt-observedSegment.startTime);
+  if(observation.feet.some((f,i)=>!Number.isFinite(f.x) || !Number.isFinite(f.y) || distance(f,expected[i])>EVIDENCE_EPS)) {
+    invalidate();return null;
+  }
+  return observation.feet.find(foot=>!groundedSoleClearsNVZV1(foot))??null;
+}
+
+function contactCandidates(play, segment, shotIndex, violations, segments=[segment]) {
   const candidates = [], momentumCandidates = [], shot = segment.step.shot;
   const contact = segment.shotSemantics.contact, actor = segment.shotSemantics.playerId;
+  const footprint = shot.contactEvidence?.footprintModel === 'generated-grounded-sole-v1';
+  const touchesNVZ = footprint ? foot => !groundedSoleClearsNVZV1(foot) : isInNonVolleyZone;
   if (contact.kind === 'volley') {
     const feet = contact.feet;
     if (!Array.isArray(feet) || feet.length !== 2) violations.push(violation(play, 'volley-feet', 'A model 2 volley requires two represented foot positions.', segment, actor));
     else {
-      const bad = feet.find(isInNonVolleyZone);
+      const onPartner=observedPartner(play,segment,actor,feet,shot.contactEvidence?.partnerContact,0,violations,segments);
+      const bad = feet.find(touchesNVZ) || onPartner;
       if (bad) candidates.push(makeCandidate(play, segment, 'nvz-foot', 0, { ...bad, heightFeet: 0 }, actor, '11.A.1'));
       else if (shot.contact.feetEstablishedOutsideNVZ === false) violations.push(violation(play, 'unsupported-reset-history', 'The reset flag alone cannot establish a fault when both represented feet are grounded outside the NVZ; model 2 does not represent the grounded/airborne history needed to prove Rule 11.A.3.', segment, actor));
     }
     if (!play.rally?.openingBouncesSatisfied && (shotIndex === 1 || shotIndex === 2)) candidates.push(makeCandidate(play, segment, 'two-bounce', 0, contact.point, actor, shotIndex === 1 ? '10.A.1' : '10.A.2'));
     const momentum = shot.contactEvidence?.momentum ?? recipeOf(segment).contactEvidence?.momentum;
     if (momentum) {
-      const bad = momentum.feet?.find(isInNonVolleyZone);
+      const onPartner=observedPartner(play,segment,actor,momentum.feet,momentum.partnerContact,momentum.afterContactSeconds,violations,segments);
+      const bad = momentum.feet?.find(touchesNVZ) || onPartner;
       if (momentum.balanced !== false || !Number.isFinite(momentum.afterContactSeconds) || momentum.afterContactSeconds <= 0 || momentum.afterContactSeconds > 5 || momentum.feet?.length !== 2) {
         violations.push(violation(play, 'momentum-evidence', 'Continuing volley momentum requires bounded observed feet and time.', segment, actor));
       } else if (feet?.length === 2 && momentum.feet.some((foot, i) => distance(foot, feet[i]) > 18 * momentum.afterContactSeconds + EPS)) {
         violations.push(violation(play, 'momentum-reach', 'Observed momentum feet exceed the represented movement speed bound.', segment, actor, 'model'));
       } else if (bad) {
         const candidate = makeCandidate(play, segment, 'nvz-momentum', momentum.afterContactSeconds, { ...bad, heightFeet: 0 }, actor, '11.A.2');
+        if (onPartner) candidate.partnerContact = momentum.partnerContact;
         candidate.time = candidate.absoluteTime = candidate.violationOccurrenceTime = contactTime(segment);
         momentumCandidates.push(candidate);
       }
     }
-  } else if (shot.contactEvidence?.momentum || recipeOf(segment).contactEvidence?.momentum) violations.push(violation(play, 'momentum-contact-kind', 'Volley momentum evidence is only valid for a volley.', segment, actor));
+  } else if (shot.contactEvidence?.momentum || shot.contactEvidence?.partnerContact || recipeOf(segment).contactEvidence?.momentum) violations.push(violation(play, 'momentum-contact-kind', 'Volley momentum evidence is only valid for a volley.', segment, actor));
   return { candidates, momentumCandidates };
 }
 
@@ -212,6 +256,10 @@ function verifySegment(play, segment, solved, prior, index, violations) {
   const recipe = recipeOf(segment), from = shot.physicsV2.from, target = shot.physicsV2.target;
   const add = (code, message, category = 'rule') => violations.push(violation(play, code, message, segment, actor, category));
   if (!Number.isFinite(shot.physicsV2.endTimeSeconds) || shot.physicsV2.endTimeSeconds < 0 || shot.physicsV2.endTimeSeconds > solved.totalDuration + EPS) add('leg-end-time', 'The leg endpoint must lie inside its solved physical stages.', 'model');
+  const receiver = recipe.receiver;
+  if (!activePlayerIds(play).includes(actor)) add('inactive-hitter', 'The hitter must be active in this match.');
+  if (receiver && receiver !== 'auto' && (!activePlayerIds(play).includes(receiver) || teamForPlayer(receiver,play.players)===teamForPlayer(actor,play.players)))
+    add('same-team-receiver', 'The declared next receiver must be an active opponent.');
   if (distance(contact.point, shot.from) > EPS || distance(contact.point, from) > EPS || Math.abs(contact.point.heightFeet - from.heightFeet) > EPS) add('contact-origin-mismatch', 'The shared solver, paddle contact and shot origin must coincide.');
   if (recipe.target && distance(target, recipe.target) > EPS) add('target-source-mismatch', 'Physics landing must preserve the authored target.');
   if (recipe.family && recipe.family !== shot.physicsV2.family) add('family-source-mismatch', 'Physics must preserve the authored shot family.');
@@ -227,12 +275,19 @@ function verifySegment(play, segment, solved, prior, index, violations) {
     const incomingEnd = prior.segment.step.shot.physicsV2.endTimeSeconds;
     const point = prior.solved.sampleBoard(incomingEnd);
     if (distance(point, contact.point) > EVIDENCE_EPS || Math.abs(point.heightFeet - contact.point.heightFeet) > EVIDENCE_EPS) add('contact-discontinuity', 'The next contact must equal the incoming trajectory sample.');
-    const bounces = incomingEnd >= prior.solved.firstLandingTime - EPS ? 1 : 0;
+    const bounces = incomingEnd >= prior.solved.firstLandingTime ? 1 : 0;
     if ((contact.kind === 'volley' && bounces !== 0) || (['groundstroke', 'short-hop'].includes(contact.kind) && bounces !== 1)) add('incoming-bounce-contact-kind', 'Contact kind must match the incoming first-bounce history.');
-    if (prior.solved.secondBounceTime !== null && incomingEnd >= prior.solved.secondBounceTime - EPS) add('late-contact', 'Contact must occur before the second bounce.');
+    const secondBounce = prior.solved.secondBounceTime;
+    if (secondBounce !== null && incomingEnd >= secondBounce) {
+      add('late-contact', 'Contact must occur before the second bounce.');
+    } else if (secondBounce !== null && secondBounce-incomingEnd <= EPS) {
+      // The independent authored/planner proof has coarser resolution than
+      // the interceptor. An unresolved ordering is not a second-bounce fault.
+      add('late-contact', 'The contact is too close to the second bounce to certify its timing.', 'model');
+    }
     const receiver = recipeOf(prior.segment).receiver;
     if (receiver && receiver !== 'auto' && receiver !== actor) add('receiver-continuity', 'The actual next hitter must agree with the preceding declared receiver.');
-  } else if (!onCourt(contact.point) && contact.kind !== 'serve' && !['erne', 'around-the-post'].includes(recipe.intent)) add('initial-apron-contact', 'An unrepresented initial apron contact requires applicable signature-shot geometry.');
+  }
   // A midrally opening may omit its incoming bounce, but its represented
   // height must still satisfy the short-hop model. Timing needs a prior leg.
   if (contact.kind === 'short-hop' && (contact.point.heightFeet > 1.5 + EPS
@@ -260,13 +315,12 @@ function verifySegment(play, segment, solved, prior, index, violations) {
   }
   if (recipe.intent === 'around-the-post') {
     const crossing = solved.events.find(e => e.type === 'net-crossing');
-    if (!crossing?.aroundPost || !onCourt(target) || inOwnEnd(target, teamForPlayer(actor, play.players))) add('atp-geometry', 'An ATP must pass wholly outside a net post and land in the opposing court.');
+    if (!solved.obstruction && (!crossing?.aroundPost || !onCourt(target) || inOwnEnd(target, teamForPlayer(actor, play.players)))) add('atp-geometry', 'An ATP must pass wholly outside a net post and land in the opposing court.');
   }
   if (contact.kind === 'serve' && contact.feet?.length === 2) {
     const service = resolveServiceContext(play), box = receivingServiceBox(service, contact.point);
-    const near = teamForPlayer(actor, play.players) === 'green';
-    const lo = box.minX === 0 ? 10 : 0, hi = box.minX === 0 ? 20 : 10;
-    if (contact.feet.some(foot => (near ? foot.y >= 0 : foot.y <= 44) || foot.x < lo || foot.x > hi)) add('serve-foot-position', 'Grounded serve feet must be behind the baseline and inside the serving-area extensions.');
+    const team = teamForPlayer(actor,play.players);
+    if (contact.feet.some(foot => !isLegalServeFoot(foot,team,box,shot.contactEvidence?.footprintModel))) add('serve-foot-position', 'Grounded serve feet must be behind the baseline and inside the serving-area extensions.');
   }
 }
 
@@ -331,7 +385,10 @@ export function resolveModel2OutcomeCandidates(physicalCandidates=[],momentumCan
   const physical=[...physicalCandidates].sort(candidateOrder)[0]||null;
   const ordered=[...physicalCandidates,...momentumCandidates].sort(candidateOrder);
   const first=ordered[0]||null;
-  const decision=first?{...first,physicalDeadTime:Math.min(first.evidenceObservedTime,physical?.time??Infinity)}:null;
+  const cutoff=Math.min(physical?.time??Infinity,...momentumCandidates.map(c=>c.evidenceObservedTime));
+  const conflict=first && ordered.some(c=>Math.abs(c.time-first.time)<=EVENT_TIME_EPSILON && c.winner!==first.winner);
+  const decision=first?{...first,physicalDeadTime:cutoff,...(conflict?{unsupportedReason:true,
+    disposition:'unresolved',reason:'simultaneous-competing-events',winner:null,faultingActor:null,ruleRef:null}:{})}:null;
   return {decision,ordered,physical};
 }
 
@@ -358,7 +415,7 @@ export function analyzeModel2Outcome(play, timeline) {
       const solved = solveFlightV2(shot.physicsV2);
       verifySegment(play, segment, solved, prior, index, violations);
       physicalCandidates.push(...geometricCandidates(play, segment, solved, index === segments.length - 1));
-      const contact = contactCandidates(play, segment, index, violations);
+      const contact = contactCandidates(play, segment, index, violations, segments);
       physicalCandidates.push(...contact.candidates); momentumCandidates.push(...contact.momentumCandidates);
       prior = { segment, solved };
     } catch (error) { violations.push(violation(play, 'invalid-physics', error.message, segment, segment.shotSemantics?.playerId, 'model')); }
@@ -384,8 +441,9 @@ export function analyzeModel2Outcome(play, timeline) {
       if (at > cutoff + EPS) violations.push(violation(play, 'continuation-after-dead', 'A normal dead ball cannot be followed by another authored rally contact.', segment, segment.shotSemantics.playerId));
     }
   }
-  const matched = declarationMatches(play, decision, violations);
-  const derivedOutcome=derivedOutcomeForDecisionV2(decision);
+  const sourceValid = violations.length === 0;
+  const matched = declarationMatches(play, decision, violations) && violations.length === 0;
+  const derivedOutcome=sourceValid ? derivedOutcomeForDecisionV2(decision) : null;
   return Object.freeze({ decision: decision && Object.freeze(decision), physicalCandidates: Object.freeze(physicalCandidates), momentumCandidates: Object.freeze(momentumCandidates),
     violations: Object.freeze(violations), warnings: Object.freeze(warnings), derivedOutcome: derivedOutcome && Object.freeze(derivedOutcome), matched });
 }

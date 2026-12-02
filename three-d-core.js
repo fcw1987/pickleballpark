@@ -1,4 +1,5 @@
 // Pure, renderer-independent foundations for Pickleboard playback.
+import { UNDERHAND_SERVE } from './human-athlete-profile.js';
 import { COURT_DIMENSIONS } from './court-geometry.js';
 import { compilePlayTimelineV2 } from './play-timeline-v2.js';
 import { sampleActorBoardPositionV2 } from './play-actors-v2.js';
@@ -56,7 +57,7 @@ const SHOT_DEFAULTS=Object.freeze({
 });
 
 export const STROKE_PROFILES=Object.freeze({
-    serve:{duration:.95,contactRatio:.48,prepareRatio:.34,recoverRatio:.82,intensity:.9},forehand:{duration:.72,contactRatio:.44,prepareRatio:.28,recoverRatio:.78,intensity:1},backhand:{duration:.76,contactRatio:.46,prepareRatio:.3,recoverRatio:.8,intensity:.9},
+    serve:{duration:UNDERHAND_SERVE.durationSeconds,contactRatio:UNDERHAND_SERVE.contactRatio,prepareRatio:UNDERHAND_SERVE.prepareRatio,recoverRatio:UNDERHAND_SERVE.recoverRatio,intensity:.9},forehand:{duration:.72,contactRatio:.44,prepareRatio:.28,recoverRatio:.78,intensity:1},backhand:{duration:.76,contactRatio:.46,prepareRatio:.3,recoverRatio:.8,intensity:.9},
     drop:{duration:.82,contactRatio:.48,prepareRatio:.32,recoverRatio:.8,intensity:.52},drive:{duration:.68,contactRatio:.42,prepareRatio:.27,recoverRatio:.76,intensity:1.15},block:{duration:.52,contactRatio:.38,prepareRatio:.22,recoverRatio:.68,intensity:.35},
     dink:{duration:.68,contactRatio:.5,prepareRatio:.34,recoverRatio:.82,intensity:.38},volley:{duration:.48,contactRatio:.4,prepareRatio:.24,recoverRatio:.72,intensity:.62},'short-hop':{duration:.54,contactRatio:.46,prepareRatio:.28,recoverRatio:.76,intensity:.45},reset:{duration:.58,contactRatio:.46,prepareRatio:.28,recoverRatio:.8,intensity:.3},lob:{duration:.86,contactRatio:.44,prepareRatio:.27,recoverRatio:.8,intensity:.78},overhead:{duration:.7,contactRatio:.46,prepareRatio:.28,recoverRatio:.78,intensity:1.2}
 });

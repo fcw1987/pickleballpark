@@ -23,6 +23,11 @@ function normalizeHorizontal(vector, fallback = { x: 0, z: 1 }) {
     return length > 1e-9 ? { x: vector.x / length, z: vector.z / length } : { ...fallback };
 }
 
+// Contact timing (e.g. a short hop) and outgoing family describe different facts.
+function outgoingFamily(segment) {
+    return segment?.step?.shot?.authoring?.family ?? segment?.shotSemantics?.shotType;
+}
+
 function shotFacing(shot, fallback) {
     return shot ? normalizeHorizontal({ x: shot.to.x - shot.from.x, z: shot.to.y - shot.from.y }, fallback) : fallback;
 }
@@ -355,7 +360,7 @@ export function sampleActorPresentation({
         route ? (articulatedMotion?{left:readyFoot(1),right:readyFoot(-1)}:{left:routeFoot(route,true),right:routeFoot(route,false)}) : null;
     const recordedFeet = articulatedMotion && segment.model2Momentum?.some(
         item=>item.actor===playerId && item.contactTime<=segment.startTime+localTime+1e-9);
-    const lob=segment.shotSemantics?.shotType==='lob';
+    const lob=outgoingFamily(segment)==='lob';
     const terminalChase=!segment.nextShotSemantics && ['unreachable','second-bounce'].includes(timeline?.outcome?.reason);
     const chasing=articulatedMotion && !isStriker && lob && (to.y-from.y)*(near?1:-1)<-2 &&
         (isIncomingStriker && segment.nextShotSemantics.contact.kind!=='volley' || terminalChase);
@@ -428,14 +433,14 @@ export function emeraldReachFindings(timeline) {
 export function emeraldTeaching(timeline,sample,actor='player1') {
     if(!sample || !timeline)return null;
     const t=sample.timeSeconds,events=timeline.events,terminal=events.find(e=>e.type==='dead');
-    const isLobBounce=e=>e.type==='bounce' && timeline.segments[e.rallyLeg-1]?.shotSemantics?.shotType==='lob';
+    const isLobBounce=e=>e.type==='bounce' && outgoingFamily(timeline.segments[e.rallyLeg-1])==='lob';
     const stops=events.filter(e=>e.type==='contact' && e.actor===actor || isLobBounce(e) && (!terminal || e.time<terminal.time-.0001) || e.type==='dead');
     const next=stops.find(e=>e.time>t+.0001) || stops[0];
     const stepLabel=next?.type==='contact'?'contact':next?.type==='bounce'?'bounce':'ending';
     const state={nextTime:next?.time,button:next ? (next.time>t+.0001?'Next ':'First ')+stepLabel : 'Next contact'};
     if(terminal && t>=terminal.time-.0001){
         const out=['long','wide'].includes(terminal.reason);
-        const outTitle=timeline.segments[terminal.rallyLeg-1]?.shotSemantics?.shotType==='lob'?'Lob out':'Ball out';
+        const outTitle=outgoingFamily(timeline.segments[terminal.rallyLeg-1])==='lob'?'Lob out':'Ball out';
         return {...state,title:out?outTitle:terminal.reason==='second-bounce'||terminal.reason==='unreachable'?'Second bounce':'Point ended',
             cue:out?'The first landing is out. Let the ball go.':terminal.reason==='second-bounce'||terminal.reason==='unreachable'?'The ball bounced twice before a return.':'The rally has reached its recorded ending.'};
     }

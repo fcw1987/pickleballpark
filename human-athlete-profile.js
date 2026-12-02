@@ -1,3 +1,8 @@
+// Board-independent paddle path used by the standing underhand serve. The
+// cubic Hermite stroke has contact tangent (follow - prepare) / span.
+export const UNDERHAND_SERVE = Object.freeze({prepareHeightMetres:.64,followHeightMetres:1.29,
+  durationSeconds:.95,prepareRatio:.34,contactRatio:.48,recoverRatio:.82});
+
 // Stable adult-model geometry, in metres. This is an instructional athlete
 // profile, not a universal human measurement or a guarantee of a feasible pose.
 export const HUMAN_ATHLETE_PROFILE_V1 = Object.freeze({

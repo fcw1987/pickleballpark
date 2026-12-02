@@ -1,8 +1,10 @@
+import { activePlayerIds } from './rally-state.js';
 // A bounded adaptive proof for NEW generated full rest-to-rest eased routes.
 // Historical v1/v2 remain unchanged. This refines uncertainty, never the
 // selected 18 ft/s, 30 ft/s² or 3 ft paddle-reach policy. It is not a theorem
 // about universal human reach or about intercepting midway through a route.
 export const GENERATED_ROUTE_CERTIFICATE_VERSION_V3 = 'generated-contact-endpoint-route-v3';
+export const GENERATED_SINGLES_ROUTE_CERTIFICATE_V3 = 'generated-single-contact-endpoint-route-v3';
 const IDS = ['player1', 'player2', 'player3', 'player4'];
 const APPLICABILITY = 'acceleration-bounded-full-eased-route-ending-at-interception';
 const POSITIVE_MARGIN = 1e-7;
@@ -39,14 +41,17 @@ const keys = (value, names) => {
   });
 };
 const boundedInteger = (value, maximum) => Number.isInteger(value) && value >= 0 && value <= maximum;
-function actorValues(actors) {
-  if (!Array.isArray(actors) || Object.getPrototypeOf(actors) !== Array.prototype) return null;
-  const own = Reflect.ownKeys(actors);
-  if (own.length !== 3 || !own.includes('0') || !own.includes('1') || !own.includes('length')) return null;
-  const length = Object.getOwnPropertyDescriptor(actors, 'length');
-  const first = Object.getOwnPropertyDescriptor(actors, '0'), second = Object.getOwnPropertyDescriptor(actors, '1');
-  if (length?.value !== 2 || !first || !second || !Object.hasOwn(first, 'value') || !Object.hasOwn(second, 'value')) return null;
-  return [first.value, second.value];
+function actorValues(actors,count) {
+  if (!Array.isArray(actors) || Object.getPrototypeOf(actors) !== Array.prototype || actors.length !== count) return null;
+  const own=Reflect.ownKeys(actors);
+  if (own.length !== count+1) return null;
+  const result=[];
+  for (let i=0; i<count; i++) {
+    const descriptor=Object.getOwnPropertyDescriptor(actors,String(i));
+    if (!descriptor || !Object.hasOwn(descriptor,'value')) return null;
+    result.push(descriptor.value);
+  }
+  return result;
 }
 const actorShape = value => keys(value, ['actor', 'origin', 'continuousLowerBoundFeet', 'leafIntervals', 'intervalEvaluations', 'maxDepthUsed'])
   && IDS.includes(value.actor) && keys(value.origin, ['x', 'y']) && point(value.origin)
@@ -58,14 +63,15 @@ const actorShape = value => keys(value, ['actor', 'origin', 'continuousLowerBoun
 
 export function validGeneratedRouteCertificateShapeV3(certificate) {
   if (!keys(certificate, ['version', 'applicability', 'parameters', 'leadInSeconds', 'throughSeconds', 'actors'])) return false;
-  const actors = actorValues(certificate.actors);
-  return certificate.version === GENERATED_ROUTE_CERTIFICATE_VERSION_V3
+  const singles = certificate.version === GENERATED_SINGLES_ROUTE_CERTIFICATE_V3;
+  const actors = actorValues(certificate.actors,singles ? 1 : 2);
+  return (singles || certificate.version === GENERATED_ROUTE_CERTIFICATE_VERSION_V3)
     && certificate.applicability === APPLICABILITY
     && keys(certificate.parameters, Object.keys(PARAMETERS))
     && Object.keys(PARAMETERS).every(key => certificate.parameters[key] === PARAMETERS[key])
     && Number.isFinite(certificate.leadInSeconds) && certificate.leadInSeconds >= 0
     && Number.isFinite(certificate.throughSeconds) && certificate.throughSeconds > 0
-    && actors !== null && actors.every(actorShape) && actors[0].actor !== actors[1].actor;
+    && actors !== null && actors.every(actorShape) && (singles ? activePlayerIds({mode:'singles'}).includes(actors[0].actor) : actors[0].actor !== actors[1].actor);
 }
 
 /** Every accepted leaf covers its whole closed interval. No finite search
@@ -78,10 +84,10 @@ export function certifyGeneratedRouteExclusionV3(play, segment, solved) {
     || solved.stages.length > Math.floor(PARAMETERS.maxIntervalEvaluationsPerActor / PARAMETERS.initialIntervalsPerStage)
     || typeof solved.sampleBoard !== 'function'
     || segment.model2Momentum !== undefined && (!Array.isArray(segment.model2Momentum) || segment.model2Momentum.length)) return null;
-  const hitter = segment.shotSemantics?.playerId;
-  if (!IDS.includes(hitter) || IDS.some(id => !['green', 'orange'].includes(play.players?.[id]?.team))) return null;
-  const team = play.players[hitter].team, defenders = IDS.filter(id => play.players[id].team !== team);
-  if (defenders.length !== 2) return null;
+  const ids=activePlayerIds(play), hitter = segment.shotSemantics?.playerId;
+  if (!ids.includes(hitter) || ids.some(id => !['green', 'orange'].includes(play.players?.[id]?.team))) return null;
+  const team = play.players[hitter].team, defenders = ids.filter(id => play.players[id].team !== team);
+  if (defenders.length !== ids.length/2) return null;
   const origins = defenders.map(actor => segment.previous?.positions?.[actor]);
   if (!origins.every(point)) return null;
   // Snapshot finite coefficients and origins. A diagnostic sampler cannot
@@ -174,12 +180,12 @@ export function certifyGeneratedRouteExclusionV3(play, segment, solved) {
     if (!Number.isFinite(lower) || lower <= POSITIVE_MARGIN) return null;
     actors.push({actor, origin, continuousLowerBoundFeet: lower, leafIntervals, intervalEvaluations, maxDepthUsed});
   }
-  return {version: GENERATED_ROUTE_CERTIFICATE_VERSION_V3, applicability: APPLICABILITY,
+  return {version: play.mode === 'singles' ? GENERATED_SINGLES_ROUTE_CERTIFICATE_V3 : GENERATED_ROUTE_CERTIFICATE_VERSION_V3, applicability: APPLICABILITY,
     parameters: {...PARAMETERS}, leadInSeconds: lead, throughSeconds: end, actors};
 }
 
 export function matchesGeneratedRouteCertificateV3(declared, current) {
-  if (!validGeneratedRouteCertificateShapeV3(declared) || !validGeneratedRouteCertificateShapeV3(current)) return false;
+  if (!validGeneratedRouteCertificateShapeV3(declared) || !validGeneratedRouteCertificateShapeV3(current) || declared.version !== current.version) return false;
   // Only nine-decimal source serialization tolerance. Work counters are exact.
   const near = (left, right) => Math.abs(left - right) <= 1e-8;
   return near(declared.leadInSeconds, current.leadInSeconds) && near(declared.throughSeconds, current.throughSeconds)

@@ -96,14 +96,15 @@ function candidateFacts(candidate) {
       minimumSpacingFeet: metric(audit.minimumSpacingFeet, 'minimumSpacingFeet') } };
 }
 
-function exclusion(facts, eligible) {
+function exclusion(facts, eligible, players) {
+  const hasPartner = Object.keys(players).some(id => id !== facts.actorId && players[id].team === players[facts.actorId]?.team);
   if (!eligible.has(facts.actorId)) return 'ineligible-actor';
   if (!facts.audit.legal) return 'illegal-contact';
   if (!facts.audit.feetValid) return 'invalid-contact-feet';
   if (!facts.audit.routeValid) return 'actual-route-infeasible';
-  if (facts.audit.peakFeetPerSecond === null || facts.audit.minimumSpacingFeet === null) return 'missing-physical-metrics';
+  if (facts.audit.peakFeetPerSecond === null || hasPartner && facts.audit.minimumSpacingFeet === null) return 'missing-physical-metrics';
   if (facts.audit.peakFeetPerSecond > GENERATOR_MOVEMENT.peakFeetPerSecond + EPS) return 'actual-peak-bound';
-  if (facts.audit.minimumSpacingFeet < 2.5 - EPS) return 'actual-spacing-bound';
+  if (hasPartner && facts.audit.minimumSpacingFeet < 2.5 - EPS) return 'actual-spacing-bound';
   if (facts.contact.heightFeet > GROUNDED_CONTACT_HEIGHT_FEET + EPS) return 'unsupported-grounded-height';
   if (!facts.feasibleReplyIds.length) return 'no-supported-reply';
   return null;
@@ -171,7 +172,7 @@ export function rankContactOpportunitiesV1({ players, positions, eligible, candi
   for (const group of groups.values()) {
     const feasible = [];
     for (const facts of group) {
-      const reason = exclusion(facts, allowed);
+      const reason = exclusion(facts, allowed, players);
       if (reason) excluded.push({ ...facts, reason }); else feasible.push(facts);
     }
     if (!feasible.length) continue;

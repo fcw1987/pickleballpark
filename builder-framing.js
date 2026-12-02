@@ -1,3 +1,4 @@
+import { activePlayerIds } from './rally-state.js';
 import { worldToBoard, FEET_TO_METERS } from './three-d-core.js';
 
 // Presentation-only bounds. Include the whole painted court, useful runoff,
@@ -11,8 +12,10 @@ export function builderViewBox(play, timeline, projection) {
     points.push({x:frame.x,y:frame.y},{x:frame.x+frame.width,y:frame.y+frame.height});
     const ground=(x,y)=>projection.courtToView({x,y});
     for(const x of [-2,22])for(const y of [-4,48])points.push(ground(x,y));
-    for(const step of play.steps)for(const[id,p]of Object.entries(step.positions)) {
-        if(id==='ball')continue;
+    const ids=activePlayerIds(play);
+    for(const step of play.steps)for(const id of ids) {
+        const p=step.positions[id];
+        if(!p)continue;
         const anchor=ground(p.x,p.y);
         for(const dx of [-3.5,3.5])for(const dy of [-5.3,1])points.push({x:anchor.x+dx,y:anchor.y+dy});
     }

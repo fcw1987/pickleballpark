@@ -26,7 +26,7 @@ function model2Segment({previous,step,nextStep,index,startTime=0,model2Momentum=
   const servePreparation=step.shot.servePreparation?solveServePreparationV2({point:shotSemantics.contact.point,...step.shot.servePreparation}):null;
   const contactTime=servePreparation?.totalDuration??(index===1?shotSemantics.profile.duration*shotSemantics.profile.contactRatio:0);
   const trajectory=compileLeg(step.shot),duration=contactTime+trajectory.totalDuration;
-  return {modelVersion:2,index,previous,step,nextStep,trajectory,servePreparation,shotSemantics,nextShotSemantics,
+  return {modelVersion:2,...(step.mode === 'singles' ? {mode:step.mode} : {}),index,previous,step,nextStep,trajectory,servePreparation,shotSemantics,nextShotSemantics,
     ...(defaultFootState!==undefined?{defaultFootState:Object.freeze({...defaultFootState})}:{}),
     startTime,duration,originalDuration:duration,endTime:startTime+duration,contactTime,
     trajectoryStartTime:contactTime,trajectoryEndTime:duration,rallyLeg:index,

@@ -1,5 +1,6 @@
 // Versioned physical planning shared by authored compilation and the rally engine.
 // A trial clones only the pending tail; finalized prefix records are reused.
+import { activePlayerIds } from './rally-state.js';
 import { compilePlayTimeline, resolveShotSemantics, boardToWorld, STROKE_PROFILES } from './three-d-core.js';
 import { REACH_MODEL } from './rally-tactics.js';
 import { solveFlightV2, interceptFlightV2, solveServePreparationV2, PHYSICS_VERSION } from './play-physics-v2.js';
@@ -58,7 +59,7 @@ export function createPlanningStateV2(source) {
   validateDefaultFootStateV1(source.defaultFootState);
   // Header only: decision histories and an existing source prefix are not copied
   // for each trial. Authored compilation feeds its recipes through the same API.
-  const document={id:source.id,title:source.title,modelVersion:2,physicsVersion:PHYSICS_VERSION,
+  const document={id:source.id,title:source.title,...(source.mode === 'singles' ? {mode:source.mode} : {}),modelVersion:2,physicsVersion:PHYSICS_VERSION,
     initialLayout:copy(source.initialLayout),players:copy(source.players),opening:source.opening,
     ending:source.ending??'winner',outcome:source.outcome?copy(source.outcome):null,
     intentionalFault:source.intentionalFault??false,assistance:copy(source.assistance),
@@ -66,7 +67,7 @@ export function createPlanningStateV2(source) {
     ...(source.stacking?{stacking:copy(source.stacking)}:{}),
     ...(source.defaultFootState!==undefined?{defaultFootState:copy(source.defaultFootState)}:{})};
   const steps=[{id:'setup',label:'Starting Positions',description:'Model 2 starting state.',durationMs:0,positions:copy(document.initialLayout)}];
-  const play={id:document.id,name:document.title,description:'Model 2 physical play',mode:'doubles',modelVersion:2,physicsVersion:PHYSICS_VERSION,
+  const play={id:document.id,name:document.title,description:'Model 2 physical play',mode:document.mode ?? 'doubles',modelVersion:2,physicsVersion:PHYSICS_VERSION,
     players:copy(document.players),rally:{openingBouncesSatisfied:document.opening==='midrally',...(document.service?{service:copy(document.service)}:{})},
     ...(document.stacking?{stacking:copy(document.stacking)}:{}),
     ...(document.defaultFootState!==undefined?{defaultFootState:copy(document.defaultFootState)}:{}),
@@ -94,6 +95,8 @@ function prepareRecipe(state,recipe) {
         if(recipe.contactOverride&&distance(source,document.initialLayout.ball)>.025)throw new RangeError('The starting ball must coincide with the first contactOverride.');
         contact={...xy(source),heightFeet:recipe.family==='serve'&&recipe.serveMethod==='drop'?solveServePreparationV2({point:source}).contactHeightFeet:recipe.family==='overhead'?7.5:kind==='short-hop'?.8:2.2};
       }
+      if(recipe.family==='volley' && kind!=='volley')findings.push(finding(recipe.id,'A volley requires contact before the incoming bounce.','feasibility','warning'));
+      if(recipe.family==='overhead' && (kind==='short-hop' || contact.heightFeet<4.15))findings.push(finding(recipe.id,'This ball is below the standing overhead contact window.','feasibility','warning'));
       const sideOrigin=recipe.contactEvidence?.feet?footCenter(recipe.contactEvidence.feet):previous.positions[recipe.hitter];
       const side=contactSide(recipe,contact,sideOrigin,document.players[recipe.hitter]);
       const initialStance=index?model2ContactStance(contact,recipe.target,side,document.players[recipe.hitter].handedness):xy(document.initialLayout[recipe.hitter]);
@@ -144,12 +147,12 @@ function materializeRecipe(state,recipe,prepared) {
       // opening bounce count; the timeline uses this opt-in evidence explicitly.
       if(recipe.family==='serve'&&recipe.serveMethod==='drop')shot.servePreparation={method:'drop',releaseHeightFeet:3.5,reboundDuration:.3};
       positions.ball=xy(flight.sampleBoard(spec.endTimeSeconds));
-      const step={id:recipe.id,label:recipe.narration?.label||`${index+1}. ${recipe.intent||recipe.family}`,
+      const step={id:recipe.id,...(document.mode === 'singles' ? {mode:document.mode} : {}),label:recipe.narration?.label||`${index+1}. ${recipe.intent||recipe.family}`,
         description:recipe.narration?.why||`Model 2 ${recipe.family}.`,durationMs:850,positions,shot};
       for(const[id,command]of [[recipe.hitter,recipe.movement],...Object.entries(recipe.playerMovement||{})]){
         if(command.pinned)locks.set(id,xy(positions[id]));else locks.delete(id);
       }
-      for(const id of IDS){
+      for(const id of activePlayerIds(document)){
         const command=id===recipe.hitter?recipe.movement:recipe.playerMovement?.[id];
         if(command?.waypoints?.length)findings.push(finding(recipe.id,'Movement waypoints are retained; this model uses the final bounded movement destination.','unsupported','warning'));
       }

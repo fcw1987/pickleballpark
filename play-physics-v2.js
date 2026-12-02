@@ -47,13 +47,13 @@ export function solveFlightLaunchV2(input){
   const vx=(target.x-from.x)/flightDuration,vz=(target.y-from.y)/flightDuration;
   const first=stage(from,vx,vy,vz,0,flightDuration,'flight'),events=[];
   let obstruction=null,netTime=null,netPoint=null;
-  if((from.y-22)*(target.y-22)<0){
+  if(from.y!==22 && (from.y-22)*(target.y-22)<=0){
     netTime=(22-from.y)/vz;netPoint=sampleStage(first,netTime);
     const x=netPoint.x,tape=localNetHeightFeet(x),bottom=tape-2.5;
     const around=x<-1.25-R||x>21.25+R;
     const post=(x+R>=-1.25&&x-R<=-1)||(x+R>=21&&x-R<=21.25);
     if(post&&netPoint.heightFeet-R<=3)obstruction={kind:'post',time:netTime,position:netPoint};
-    else if(!around&&(x<PHYSICS_V2.netLeft||x>PHYSICS_V2.netRight)&&netPoint.heightFeet-R<tape)obstruction={kind:'net-gap',time:netTime,position:netPoint};
+    else if(!around&&(x+R<PHYSICS_V2.netLeft||x-R>PHYSICS_V2.netRight)&&netPoint.heightFeet-R<tape)obstruction={kind:'net-gap',time:netTime,position:netPoint};
     else if(!around&&netPoint.heightFeet+R<bottom)obstruction={kind:'under-net',time:netTime,position:netPoint};
     else if(!around&&netPoint.heightFeet-R<tape-EPS)obstruction={kind:'net',time:netTime,position:netPoint};
     else if(!around&&Math.abs(netPoint.heightFeet-R-tape)<=EPS)events.push(event('net-touch',netTime,netPoint,{remainsLive:true}));
@@ -85,6 +85,11 @@ export function solveFlightV2(input){
     netTime=null;netPoint=null;
   }else{
     stages.push(first);firstLandingTime=flightDuration;landing=sampleStage(first,flightDuration);
+    // Restore an exact inverse target at adjudication seams. Away from lines
+    // keep the historical rebound origin used by stored route certificates.
+    for(const [axis,edges] of [['x',[0,10,20]],['y',[0,15,22,29,44]]]){
+      if(edges.some(edge=>Math.abs(target[axis]-edge)<EPS)) landing[axis]=target[axis];
+    }
     events.push(event('bounce',flightDuration,landing));
     const reboundV=Math.sqrt(vy*vy+2*G*(from.heightFeet-R))*PHYSICS_V2.restitution;
     const rebound=stage(landing,vx*PHYSICS_V2.horizontalRetention,reboundV,vz*PHYSICS_V2.horizontalRetention,flightDuration,2*reboundV/G,'post-bounce');

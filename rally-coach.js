@@ -18,7 +18,7 @@ export const COACH_LIMITS = Object.freeze({
   yieldEvery: 12
 });
 
-const PLAYER_IDS = Object.freeze(['player1', 'player2', 'player3', 'player4']);
+import { activePlayerIds } from './rally-state.js';
 const FAMILIES = Object.freeze(['serve', 'return', 'drive', 'drop', 'dink', 'volley', 'reset', 'lob', 'overhead']);
 const ARCS = Object.freeze(['low', 'medium', 'high']);
 const PACES = Object.freeze(['soft', 'medium', 'firm']);
@@ -101,7 +101,7 @@ function enumNeighbors(value, values) {
 }
 
 function teamPlayers(source, team) {
-  return PLAYER_IDS.filter(id => source.players?.[id]?.team === team);
+  return activePlayerIds(source).filter(id => source.players?.[id]?.team === team);
 }
 
 function movementValue(movement, intent, { release = false } = {}) {
@@ -254,7 +254,7 @@ function protectedDescriptors(source, focus) {
   }
   // Initial layout changes are deliberately sparse and explicit. Coach never
   // silently moves a starting athlete, but can show an evaluated option.
-  for (const player of PLAYER_IDS) {
+  for (const player of activePlayerIds(source)) {
     const position = source.initialLayout?.[player];
     if (!position) continue;
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) descriptors.push({

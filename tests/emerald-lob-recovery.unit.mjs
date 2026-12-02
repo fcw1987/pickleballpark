@@ -25,7 +25,7 @@ test('Smart Add plays the physical lob with the available partner, legal feet an
         const doc=feed(key==='partner'?'lob-chase':key,hand),before=structuredClone(doc);
         if(key==='partner'){doc.initialLayout.player2={x:13,y:5};doc.initialLayout.player1={x:3,y:14};}
         const input=structuredClone(doc);
-        const proposal=await proposeSmartAdd(doc,{seed:7});
+        const proposal=await proposeSmartAdd(doc,{seed:7,...(['lob-out','lob-miss'].includes(key)?{lobAction:'leave'}:{})});
         assert.ok(proposal.ok,proposal.reason);assert.deepEqual(doc,input);validateDocument(proposal.document);
         const compiled=compileEffectiveCandidate(proposal.document),tl=compiled.timeline;
         assert.equal(compiled.validShotCount,proposal.document.shots.length,key);
@@ -56,7 +56,9 @@ test('Smart Add plays the physical lob with the available partner, legal feet an
 test('a protected retreat and the saved high overhead retain their geometry',async()=>{
     const doc=feed('lob-chase','right'),movement={intent:'manual',pinned:true,target:{...doc.initialLayout.player1}};
     doc.shots[0].playerMovement={player1:movement,player2:{intent:'hold',pinned:true}};
-    const reply=await proposeSmartAdd(doc,{seed:5});
+    const unavailable=await proposeSmartAdd(doc,{seed:5});
+    assert.equal(unavailable.ok,false,'No physical interception was established on the pinned routes.');
+    const reply=await proposeSmartAdd(doc,{seed:5,lobAction:'leave'});
     assert.ok(reply.ok,reply.reason);assert.deepEqual(reply.document.shots,doc.shots);assert.equal(reply.document.shots.length,1);
     const locked=reviewDocument('grounded','right',source);locked.shots[0].contactEvidence={
         feet:[{x:9.5,y:14},{x:10.5,y:14}],feetEstablishedOutsideNVZ:true};
@@ -117,4 +119,31 @@ for(const version of ['planted-v1','planted-v2']) test(version+' preserves its n
             assert.ok((s.shotSemantics.contact.point.y-prior.previous.positions[id].y)*forward>=-.301);
         }else assert.ok(compiled.timeline.events.some(e=>e.rallyLeg===prior.rallyLeg && e.type==='bounce'));
     }
+});
+
+
+test('an airborne lob projected wide can be played or left from the identical untouched prefix',async()=>{
+    const doc=feed('overhead','right');
+    doc.shots[0].target.x=20.1;
+    doc.initialLayout.player1={x:19,y:10};
+    const before=structuredClone(doc);
+    const hit=await proposeSmartAdd(doc,{seed:7,lobAction:'intercept'});
+    const leave=await proposeSmartAdd(doc,{seed:7,lobAction:'leave'});
+    assert.ok(hit.ok,hit.reason);assert.ok(leave.ok,leave.reason);
+    assert.deepEqual(doc,before);
+    assert.deepEqual(hit.document.shots.slice(0,-1),doc.shots);
+    assert.equal(hit.document.shots.at(-1).family,'overhead');
+    assert.deepEqual(leave.document.shots,doc.shots);
+    assert.equal(leave.document.outcome.reason,'wide');
+});
+
+test('a failed interception of a long lob cannot award the leave outcome',async()=>{
+    const doc=feed('lob-out','right'),before=structuredClone(doc);
+    const intercept=await proposeSmartAdd(doc,{seed:7,lobAction:'intercept'});
+    assert.equal(intercept.ok,false);
+    assert.deepEqual(doc,before);
+    const leave=await proposeSmartAdd(doc,{seed:7,lobAction:'leave'});
+    assert.ok(leave.ok,leave.reason);
+    assert.equal(leave.document.outcome.reason,'long');
+    assert.deepEqual(leave.document.shots,doc.shots);
 });

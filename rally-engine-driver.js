@@ -1,5 +1,6 @@
 // Request orchestration only. Physical planning and policy stay in the attempt
 // producer; every returned document still crosses the public validation path.
+import { activePlayerIds } from './rally-state.js';
 import { normalizeRallyInputV1, createGenerationRecipeV1, createRallyRequestRecipeV1 } from './rally-recipe.js';
 import { createRallyRandomV1, deriveRallySeedV1 } from './rally-random.js';
 import { validateDocument } from './play-document.js';
@@ -105,7 +106,7 @@ function inspectDefaultFootApron(timeline) {
         const cuts = [0, segment.duration, original, segment.contactTime, Math.min(original, segment.contactTime + .12)];
         for (const item of segment.model2Momentum || []) cuts.push(item.contactTime - segment.startTime, item.time - segment.startTime);
         for (const time of new Set(cuts.filter(value => Number.isFinite(value) && value >= 0 && value <= segment.duration))) {
-            for (const actor of ['player1', 'player2', 'player3', 'player4']) {
+            for (const actor of activePlayerIds(timeline.play)) {
                 const feet = sampleActorFeetV2(segment, actor, time);
                 if (feet.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y)
                     || p.x < bounds.minX - 1e-7 || p.x > bounds.maxX + 1e-7 || p.y < bounds.minY - 1e-7 || p.y > bounds.maxY + 1e-7)) {
@@ -154,6 +155,7 @@ function validateAttemptDocument(provisional, normalized, recipe) {
     const document = clone(provisional.document);
     document.generation = recipe;
     validateDocument(document);
+    if ((document.mode ?? 'doubles') !== (normalized.mode ?? 'doubles')) throw new DriverFailure('attempt-mode', 'The generated roster must match this request.');
     if (canonical(document.stacking) !== canonical(normalized.stacking)) throw new DriverFailure('attempt-stacking', 'The generated stacking settings must exactly match this request.');
     if (document.modelVersion !== 2 || document.physicsVersion !== 'play-physics-v2') throw new DriverFailure('attempt-version', 'An engine attempt requires the explicit model2 physics version.');
     for (const shot of document.shots) {

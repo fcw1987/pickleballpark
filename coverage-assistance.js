@@ -17,6 +17,7 @@ function readAssistance(document) {
 }
 
 function playerRecords(document, play) {
+  if (document?.mode === 'singles' || play?.mode === 'singles') return new Map(['player1','player3'].map(id=>[id, { id, ...document?.players?.[id] }]));
   const source = document?.players;
   const records = source && typeof source === 'object' && !Array.isArray(source)
     ? Object.entries(source).map(([id, value]) => ({ id, ...value }))

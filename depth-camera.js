@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
+import {activePlayerIds} from './rally-state.js';
 import {boardToWorld} from './three-d-core.js';
 import {sampleActorWorldPosition} from './three-d-presentation.js';
 const radians=degrees=>degrees*Math.PI/180;
@@ -25,10 +26,11 @@ export class DepthCameraControls{
   const v=this.viewer;if(this.envelopePlay===v.currentPlay&&this.envelopeTimeline===v.timeline)return this.envelopePoints;
   const points=[],expand=p=>{for(const x of[-.7,.7])for(const y of[0,2])for(const z of[-.7,.7])points.push(new THREE.Vector3(p.x+x,y,p.z+z));};
   for(const x of[-3.048,3.048])for(const z of[-6.7056,6.7056])points.push(new THREE.Vector3(x,0,z));
-  for(const step of v.currentPlay?.steps||[])for(const[id,p]of Object.entries(step.positions))if(id!=='ball')expand(boardToWorld(p));
+  const ids=activePlayerIds(v.currentPlay);
+  for(const step of v.currentPlay?.steps||[])for(const id of ids)expand(boardToWorld(step.positions[id]));
   for(const segment of v.timeline?.segments||[]){
    if(segment.trajectory)for(let i=0;i<=24;i++){const p=segment.trajectory.sample(segment.trajectory.totalDuration*i/24);points.push(new THREE.Vector3(p.x,p.y+.05,p.z));}
-   for(const[id,actor]of v.playerObjects)for(const time of[0,segment.contactTime||0,segment.duration])expand(sampleActorWorldPosition(segment,id,time,actor.userData.handedness,true));
+   for(const[id,actor]of v.playerObjects)if(ids.includes(id))for(const time of[0,segment.contactTime||0,segment.duration])expand(sampleActorWorldPosition(segment,id,time,actor.userData.handedness,true));
   }
   this.envelopePlay=v.currentPlay;this.envelopeTimeline=v.timeline;return this.envelopePoints=points;
  }
@@ -54,7 +56,7 @@ export class DepthCameraControls{
  }
 
  actorHit(event){const v=this.viewer,r=this.surface.getBoundingClientRect(),ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2((event.clientX-r.left)/r.width*2-1,1-(event.clientY-r.top)/r.height*2),v.camera);
-  const hits=ray.intersectObjects([...v.playerObjects.values()],true);return hits.find(hit=>hit.object.visible&&hit.object.material?.visible!==false)?.object||null;
+  const hits=ray.intersectObjects([...v.playerObjects.values()].filter(actor=>actor.visible),true);return hits.find(hit=>hit.object.visible&&hit.object.material?.visible!==false)?.object||null;
  }
  shouldYield(event){const b=window.playBuilder,t=b?.courtTools;if(t?.placing||t?.drag)return true;
   if(b?.view==='3d'&&!b.session.playing&&b.selectedShot){const p=t?.project(b.selectedShot.target);if(p&&Math.hypot(event.clientX-p.x,event.clientY-p.y)<28)return true;}

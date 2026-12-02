@@ -58,7 +58,7 @@ export function reviewDocument(key, handedness, source, index=0) {
             player3:{x:10,y:31},player4:{x:18,y:33},ball:{x:10,y:31}};
         doc.shots=[{...shot('feed','lob',3,null,miss?19:13,short?12:miss?.8:key==='lob-out'?-1:6),
             intent:'lob',quality:'neutral',physics:{apexFeet:short?13:miss?10:16}}];
-        return resolveLobContinuation(setDrillSeats(doc,index),'recovery');
+        return resolveLobContinuation(setDrillSeats(doc,index),'recovery',{lobAction:miss || key==='lob-out' ? 'leave' : 'intercept'});
     } else if(key==='grounded') {
         doc.modelVersion=2;doc.physicsVersion='play-physics-v2';
         doc.shots=[{...shot('grounded','overhead',1,3,5,31),intent:'put-away',quality:'neutral'}];
